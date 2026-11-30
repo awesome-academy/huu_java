@@ -5,8 +5,10 @@ import com.huuhv.foodsndrinks.config.properties.DashboardProperties;
 import com.huuhv.foodsndrinks.dto.response.DashboardChartResDto;
 import com.huuhv.foodsndrinks.exception.DashboardUnavailableException;
 import com.huuhv.foodsndrinks.service.websocket.OrdersChangedEvent;
+import com.huuhv.foodsndrinks.service.websocket.RealtimeSubscriptionRestoredEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import java.time.Duration;
 import java.util.List;
@@ -29,8 +31,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Dữ liệu biểu đồ được tính một lần cho mọi admin đang mở dashboard; sự kiện đơn hàng xoá cache để lần tải lại đọc số
- * liệu mới — kể cả khi sự kiện tới lúc một lần tính (đọc trước commit) đang chạy dở. Lần tính chạy trên executor
+ * Dữ liệu biểu đồ được tính một lần cho mọi admin đang mở dashboard; sự kiện đơn hàng (hoặc subscription realtime được
+ * tạo lại sau khi mất broker) xoá cache để lần tải lại đọc số liệu mới — kể cả khi sự kiện tới lúc một lần tính (đọc
+ * trước commit) đang chạy dở. Lần tính chạy trên executor
  * dashboard, request chờ có giới hạn thời gian.
  */
 class DashboardChartCacheTest {
@@ -77,13 +80,30 @@ class DashboardChartCacheTest {
 
     @Test
     void orderEvent_evictsCache_soNextRequestReadsFreshData() {
+        assertPublishedEventEvictsCache(new OrdersChangedEvent(42L));
+    }
+
+    @Test
+    void realtimeSubscriptionRestored_evictsCache_soReloadAfterBrokerOutageReadsFreshData() {
+        // Trong lúc mất kết nối broker, sự kiện của đơn đặt ở instance khác bị bỏ với instance này: cache có thể cũ,
+        // còn badge (đếm thẳng từ DB) thì không — lần tải lại sau khi nối lại phải tính lại từ DB
+        assertPublishedEventEvictsCache(new RealtimeSubscriptionRestoredEvent("order.placed"));
+    }
+
+    /** Đi qua cơ chế {@code @EventListener} thật của Spring (kiểm tra cả khai báo loại sự kiện trên annotation). */
+    private void assertPublishedEventEvictsCache(Object event) {
         when(dashboardService.getChartData()).thenReturn(charts(1), charts(2));
         DashboardChartCache cache = cache(TTL);
-        assertThat(cache.get()).isEqualTo(charts(1));
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(DashboardChartCache.class, () -> cache);
+            context.refresh();
+            assertThat(cache.get()).isEqualTo(charts(1));
+            assertThat(cache.get()).isEqualTo(charts(1));
 
-        cache.onOrdersChanged(new OrdersChangedEvent(42L));
+            context.publishEvent(event);
 
-        assertThat(cache.get()).isEqualTo(charts(2));
+            assertThat(cache.get()).isEqualTo(charts(2));
+        }
     }
 
     @Test
@@ -105,7 +125,7 @@ class DashboardChartCacheTest {
         try {
             Future<DashboardChartResDto> stale = threads.submit(cache::get);
             assertThat(computing.await(5, TimeUnit.SECONDS)).isTrue();
-            Future<?> evict = threads.submit(() -> cache.onOrdersChanged(new OrdersChangedEvent(42L)));
+            Future<?> evict = threads.submit(() -> cache.evict());
             release.countDown();
             assertThat(stale.get(5, TimeUnit.SECONDS)).isEqualTo(charts(1));
             evict.get(5, TimeUnit.SECONDS);
@@ -171,7 +191,7 @@ class DashboardChartCacheTest {
 
         assertThat(cache.get()).isEqualTo(charts(1));
         assertThat(cache.get()).isEqualTo(charts(2));
-        cache.onOrdersChanged(new OrdersChangedEvent(1L));   // không lỗi khi tắt
+        cache.evict();   // không lỗi khi tắt
     }
 
     private DashboardChartCache cache(Duration ttl) {

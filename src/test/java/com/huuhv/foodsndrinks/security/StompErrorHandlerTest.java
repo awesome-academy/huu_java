@@ -2,6 +2,9 @@ package com.huuhv.foodsndrinks.security;
 
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageDeliveryException;
 import org.springframework.messaging.simp.stomp.StompCommand;
@@ -17,6 +20,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -132,6 +136,18 @@ class StompErrorHandlerTest {
 
         verify(auditLogService, never()).webSocketAccessDenied(anyString(), anyString(), anyString(), anyString(),
                 anyLong());
+    }
+
+    @Test
+    void springStompHandlerLogger_isDisabled_soRejectedFramesAreOnlyLoggedThroughTheLimitedHandler() throws Exception {
+        // StompSubProtocolHandler tự logger.error MỖI frame bị từ chối (trừ CONNECT/SUBSCRIBE) trước khi gọi handler
+        // này — không tắt thì giới hạn 5 dòng/phút ở đây vô nghĩa
+        List<PropertySource<?>> sources = new YamlPropertySourceLoader()
+                .load("application.yml", new ClassPathResource("application.yml"));
+
+        assertThat(sources).anySatisfy(source -> assertThat(
+                source.getProperty("logging.level.org.springframework.web.socket.messaging.StompSubProtocolHandler"))
+                .hasToString("OFF"));
     }
 
     private static Message<byte[]> clientMessage(StompCommand command, String destination) {

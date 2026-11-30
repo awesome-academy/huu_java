@@ -30,6 +30,10 @@ import java.util.OptionalLong;
  * Mỗi user ghi tối đa {@value #MAX_LOGGED_PER_WINDOW} dòng (audit + WARN) mỗi phút trên mỗi instance — Spring xử lý tiếp
  * mọi frame còn lại của message WebSocket sau frame lỗi, client có thể nhồi hàng trăm frame bị từ chối vào một message
  * rồi handshake lại ({@link StompErrorLogThrottle}). Phần vượt chỉ log DEBUG; dòng kế tiếp mang số lần đã bỏ qua.
+ * <p>
+ * Đây là nơi DUY NHẤT ghi log frame lỗi: {@code StompSubProtocolHandler} của Spring tự {@code logger.error} từng frame
+ * bị từ chối (trừ CONNECT/SUBSCRIBE) trước khi gọi handler này, không giới hạn — logger đó bị tắt trong
+ * {@code application.yml} ({@code logging.level.org.springframework.web.socket.messaging.StompSubProtocolHandler: OFF}).
  */
 @Slf4j
 public class StompErrorHandler extends StompSubProtocolErrorHandler {
