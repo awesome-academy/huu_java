@@ -7,6 +7,7 @@ import com.huuhv.foodsndrinks.config.properties.DashboardProperties;
 import com.huuhv.foodsndrinks.dto.response.DashboardChartResDto;
 import com.huuhv.foodsndrinks.exception.DashboardUnavailableException;
 import com.huuhv.foodsndrinks.service.websocket.OrdersChangedEvent;
+import com.huuhv.foodsndrinks.service.websocket.RealtimeSubscriptionRestoredEvent;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.event.EventListener;
@@ -37,6 +38,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * Luôn đúng sau sự kiện: {@code AdminOrderNotifier} phát {@link OrdersChangedEvent} (đồng bộ) TRƯỚC khi đẩy STOMP →
  * cache bị xoá trước khi client nhận sự kiện và tải lại. Mỗi giá trị mang "thế hệ" lúc bắt đầu tính; sự kiện tăng thế
  * hệ, nên giá trị tính dở lúc sự kiện tới (có thể đọc trước commit) không bao giờ được trả cho request đến sau sự kiện.
+ * Mất kết nối broker (sự kiện của instance khác bị bỏ với instance này) → khi subscription được tạo lại
+ * ({@link RealtimeSubscriptionRestoredEvent}, client cũng bị đóng socket để nối lại + tải lại) cache bị xoá như vậy.
  * Thay đổi không có sự kiện (đổi tên sản phẩm) hiện sau tối đa {@code app.dashboard.chart-cache-ttl}. Nhiều instance
  * không sticky: request tải lại có thể tới instance chưa kịp nhận message JMS (chênh vài ms, client chờ ≥ 1s mới tải) —
  * trường hợp xấu nhất cũng chỉ trễ một TTL.
@@ -83,8 +86,13 @@ public class DashboardChartCache {
         return entry.charts();
     }
 
-    @EventListener
-    public void onOrdersChanged(OrdersChangedEvent event) {
+    /**
+     * Sự kiện đơn hàng, hoặc subscription realtime vừa được tạo lại sau khi mất kết nối broker: trong lúc mất kết nối,
+     * instance này không nhận sự kiện của đơn đặt/đổi ở instance khác nên cache có thể đã cũ — client sẽ nối lại và tải
+     * lại biểu đồ, phải tính lại từ DB để khớp với badge (đếm thẳng từ DB).
+     */
+    @EventListener({OrdersChangedEvent.class, RealtimeSubscriptionRestoredEvent.class})
+    public void evict() {
         if (cache != null) {
             generation.incrementAndGet();
             cache.synchronous().invalidateAll();
