@@ -32,11 +32,14 @@
 		<bootstrap.version>5.3.2</bootstrap.version>
 		<font-awesome.version>6.4.2</font-awesome.version>
 		<chartjs.version>4.4.0</chartjs.version>
+		<stompjs.version>7.1.1</stompjs.version>
 		<dependency-check.version>13.0.0</dependency-check.version>
 		<!-- Không có trong Spring Boot BOM. 0.8.14 là bản đầu tiên hỗ trợ chính thức class file Java 25 -->
 		<jacoco.version>0.8.14</jacoco.version>
 		<!-- Không có trong Spring Boot BOM. Dòng 7.x build trên Spring Framework 7 -->
 		<shedlock.version>7.10.1</shedlock.version>
+		<!-- Không có trong Spring Boot BOM. Bucket trong bộ nhớ (giới hạn tần suất ghi log lỗi STOMP), không dùng backend phân tán -->
+		<bucket4j.version>8.22.0</bucket4j.version>
 		<!-- Ghi đè 2.43.0 của BOM Spring Boot 4.0.x:
 		     - 2.43.0 không khởi động broker embedded trên JDK 24+ (Subject.getSubject → UnsupportedOperationException);
 		     - ActiveMQ Artemis 2.11.0–2.44.0 dính CVE-2026-27446 (CVSS 9.8, broker bị ép nối federation Core ra broker giả
@@ -86,6 +89,17 @@
             <groupId>org.apache.artemis</groupId>
             <artifactId>artemis-jakarta-server</artifactId>
             <version>${artemis.version}</version>
+        </dependency>
+        <!-- WebSocket + STOMP (config/WebSocketConfig): simple broker trong bộ nhớ từng instance, sự kiện giữa các instance đi
+             qua topic JMS. spring-security-messaging: phân quyền frame STOMP + CSRF ở frame CONNECT
+             (config/WebSocketSecurityConfig, @EnableWebSocketSecurity) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-websocket</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-messaging</artifactId>
         </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>
@@ -143,6 +157,12 @@
         <dependency>
             <groupId>com.github.ben-manes.caffeine</groupId>
             <artifactId>caffeine</artifactId>
+        </dependency>
+        <!-- Bucket4j (token bucket trong bộ nhớ) -->
+        <dependency>
+            <groupId>com.bucket4j</groupId>
+            <artifactId>bucket4j_jdk17-core</artifactId>
+            <version>${bucket4j.version}</version>
         </dependency>
 
         <!-- ShedLock: job @Scheduled chỉ chạy trên một instance khi có nhiều instance sau load balancer
@@ -221,6 +241,13 @@
                     <artifactId>kurkle__color</artifactId>
                 </exclusion>
             </exclusions>
+        </dependency>
+        <!-- Client STOMP cho trình duyệt (static/js/realtime.js): bundles/stomp.umd.min.js, không dùng eval → CSP giữ
+             script-src 'self'. Chỉ WebSocket thuần, không SockJS -->
+        <dependency>
+            <groupId>org.webjars.npm</groupId>
+            <artifactId>stomp__stompjs</artifactId>
+            <version>${stompjs.version}</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
