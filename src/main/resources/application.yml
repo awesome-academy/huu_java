@@ -169,6 +169,12 @@ logging:
     # gửi tự đặt như _type) → log phình theo số message và chứa dữ liệu bên gửi. Sự kiện cần thiết đã do app ghi
     # (consumer, DLQ listener). Broker riêng (native) có cấu hình log của chính nó.
     org.apache.activemq.audit: WARN
+    # StompSubProtocolHandler tự ghi ERROR cho MỖI frame STOMP bị từ chối (trừ CONNECT/SUBSCRIBE) trước khi gọi
+    # StompErrorHandler, không giới hạn: một message 8 KB nhồi ~1.000 frame SEND rỗng = ~1.000 dòng ERROR, handshake lại
+    # liên tục là đẩy log cũ ra khỏi trần dung lượng. Frame lỗi chỉ được ghi qua StompErrorHandler (tối đa 5 dòng/user/phút).
+    # Đổi lại: lỗi parse frame chỉ còn dòng WARN của StompErrorHandler (tên exception, không stack trace).
+    # Ngoặc kép: YAML 1.1 đọc OFF trần thành boolean false.
+    org.springframework.web.socket.messaging.StompSubProtocolHandler: "OFF"
 
 app:
   # Pool connection riêng của kho session HTTP (config/SessionStoreConfig, config/properties/SessionStoreProperties):

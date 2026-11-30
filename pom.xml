@@ -38,6 +38,8 @@
 		<jacoco.version>0.8.14</jacoco.version>
 		<!-- Không có trong Spring Boot BOM. Dòng 7.x build trên Spring Framework 7 -->
 		<shedlock.version>7.10.1</shedlock.version>
+		<!-- Không có trong Spring Boot BOM. Bucket trong bộ nhớ (giới hạn tần suất ghi log lỗi STOMP), không dùng backend phân tán -->
+		<bucket4j.version>8.22.0</bucket4j.version>
 		<!-- Ghi đè 2.43.0 của BOM Spring Boot 4.0.x:
 		     - 2.43.0 không khởi động broker embedded trên JDK 24+ (Subject.getSubject → UnsupportedOperationException);
 		     - ActiveMQ Artemis 2.11.0–2.44.0 dính CVE-2026-27446 (CVSS 9.8, broker bị ép nối federation Core ra broker giả
@@ -167,6 +169,12 @@
         <dependency>
             <groupId>com.github.ben-manes.caffeine</groupId>
             <artifactId>caffeine</artifactId>
+        </dependency>
+        <!-- Bucket4j (token bucket trong bộ nhớ) -->
+        <dependency>
+            <groupId>com.bucket4j</groupId>
+            <artifactId>bucket4j_jdk17-core</artifactId>
+            <version>${bucket4j.version}</version>
         </dependency>
 
         <!-- ShedLock: job @Scheduled chỉ chạy trên một instance khi có nhiều instance sau load balancer
