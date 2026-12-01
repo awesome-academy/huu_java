@@ -61,9 +61,9 @@ public class User {
     private Boolean isActive = true;
 
     /**
-     * Lần đổi mật khẩu gần nhất (tự đổi hoặc admin đặt lại), chính xác tới mili giây; {@code null} = chưa đổi lần nào.
-     * Session xác thực trước mốc này bị huỷ ({@code AccountStatusService}). Kiểu {@link Instant} — so được với mốc xác
-     * thực trong session mà không phụ thuộc múi giờ JVM/DB.
+     * Lần đổi mật khẩu gần nhất (tự đổi hoặc admin đặt lại); {@code null} = chưa đổi lần nào. Session HTTP không dựa vào
+     * cột này (đổi mật khẩu xoá thẳng session trong kho — {@code UserSessionService}); dành cho việc từ chối JWT cấp trước
+     * lần đổi (so với claim {@code iat}, chưa làm — CLAUDE.md, "Lỗ hổng đã biết").
      */
     @Column(name = "password_changed_at")
     private Instant passwordChangedAt;

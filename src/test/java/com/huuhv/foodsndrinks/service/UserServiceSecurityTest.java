@@ -9,9 +9,10 @@ import com.huuhv.foodsndrinks.exception.OAuthEmailConflictException;
 import com.huuhv.foodsndrinks.exception.PasswordChangeThrottledException;
 import com.huuhv.foodsndrinks.repository.UserRepository;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
-import com.huuhv.foodsndrinks.service.security.AuthenticationClock;
+import com.huuhv.foodsndrinks.service.security.AccountStatusService;
 import com.huuhv.foodsndrinks.service.security.InMemoryAttemptLimitRepository;
 import com.huuhv.foodsndrinks.service.security.LoginAttemptService;
+import com.huuhv.foodsndrinks.service.security.UserSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,10 +22,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.time.InstantSource;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Các nhánh bảo mật của {@link UserService}: liên kết OAuth2 theo email (#4) và đổi mật khẩu có giới hạn (#5). */
@@ -42,16 +41,14 @@ import static org.mockito.Mockito.when;
 class UserServiceSecurityTest {
 
     private static final String EMAIL = "victim@gmail.com";
-    /** "Bây giờ" theo đồng hồ DB (AuthenticationClock) — cố ý khác đồng hồ JVM. */
-    private static final Instant DB_NOW = Instant.parse("2026-11-28T03:04:05.678Z");
+    private static final String CURRENT_SESSION = "current-session";
 
     @Mock private UserRepository userRepository;
     @Mock private PasswordEncoder passwordEncoder;
     @Mock private AuditLogService auditLogService;
-    @Mock private AuthenticationClock authenticationClock;
+    @Mock private UserSessionService userSessionService;
 
     private UserService userService;
-    private final List<Instant> stampedBeforeCommit = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -59,8 +56,7 @@ class UserServiceSecurityTest {
                 new LoginAttemptProperties(3, 20, 50, Duration.ofMinutes(15), Duration.ofMinutes(15)),
                 InMemoryAttemptLimitRepository.factory(InstantSource.system()), auditLogService);
         userService = new UserService(userRepository, passwordEncoder, auditLogService, loginAttemptService,
-                authenticationClock);
-        lenient().when(authenticationClock.now()).thenReturn(DB_NOW);
+                userSessionService);
         lenient().when(userRepository.findByAuthProviderAndProviderId(any(), anyString())).thenReturn(Optional.empty());
     }
 
@@ -132,16 +128,18 @@ class UserServiceSecurityTest {
         when(passwordEncoder.matches(anyString(), any())).thenReturn(false);
 
         for (int i = 0; i < 2; i++) {
-            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), stampedBeforeCommit::add));
+            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION));
         }
-        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), stampedBeforeCommit::add))
+        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION))
                 .isInstanceOf(PasswordChangeThrottledException.class);
         // Đã khoá: không so mật khẩu nữa, kể cả khi đoán đúng
-        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("right"), stampedBeforeCommit::add))
+        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("right"), CURRENT_SESSION))
                 .isInstanceOf(PasswordChangeThrottledException.class);
 
         verify(passwordEncoder, never()).matches("right", "hash");
         verify(auditLogService).passwordChangeLockedOut(1L, "victim", 3, Duration.ofMinutes(15));
+        // Không đổi được mật khẩu → không session nào bị xoá
+        verifyNoInteractions(userSessionService);
     }
 
     @Test
@@ -152,22 +150,20 @@ class UserServiceSecurityTest {
         when(passwordEncoder.encode("new-password-123")).thenReturn("new-hash");
 
         for (int i = 0; i < 2; i++) {
-            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), stampedBeforeCommit::add));
+            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION));
         }
-        Optional<Instant> changedAt = userService.updateProfile(1L, passwordChange("right"), stampedBeforeCommit::add);
+        boolean changed = userService.updateProfile(1L, passwordChange("right"), CURRENT_SESSION);
         for (int i = 0; i < 2; i++) {
-            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), stampedBeforeCommit::add));
+            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION));
         }
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
         assertThat(saved.getValue().getPassword()).isEqualTo("new-hash");
-        // Mốc đổi mật khẩu được lưu (mili giây) và trả về cho người gọi — để giữ lại đúng session vừa đổi (issue #37)
-        assertThat(changedAt).get().isEqualTo(saved.getValue().getPasswordChangedAt());
-        // Mốc theo đồng hồ DB (không theo JVM) và được báo cho người gọi TRƯỚC commit, đúng một lần, với đúng giá trị
-        // sẽ lưu — để ghi mốc của session hiện tại vào kho session trước khi request khác thấy mật khẩu mới
-        assertThat(changedAt).contains(DB_NOW);
-        assertThat(stampedBeforeCommit).containsExactly(DB_NOW);
+        assertThat(saved.getValue().getPasswordChangedAt()).isNotNull();
+        assertThat(changed).isTrue();
+        // Mọi session khác của tài khoản bị xoá đúng một lần (issue #37); session đang đổi mật khẩu được giữ lại
+        verify(userSessionService).revokeSessions("victim", CURRENT_SESSION, AccountStatusService.PASSWORD_CHANGED);
     }
 
     @Test
@@ -175,12 +171,12 @@ class UserServiceSecurityTest {
         User victim = existing("hash");
         when(userRepository.findById(1L)).thenReturn(Optional.of(victim));
 
-        Optional<Instant> changedAt = userService.updateProfile(1L,
-                new ProfileUpdateReqDto("Victim Renamed", EMAIL, "0912345678", null, "", ""), stampedBeforeCommit::add);
+        boolean changed = userService.updateProfile(1L,
+                new ProfileUpdateReqDto("Victim Renamed", EMAIL, "0912345678", null, "", ""), CURRENT_SESSION);
 
-        // Không đổi mật khẩu → không session nào bị huỷ
-        assertThat(changedAt).isEmpty();
-        assertThat(stampedBeforeCommit).isEmpty();
+        // Không đổi mật khẩu → không session nào bị xoá
+        assertThat(changed).isFalse();
+        verifyNoInteractions(userSessionService);
         assertThat(victim.getPasswordChangedAt()).isNull();
         assertThat(victim.getPassword()).isEqualTo("hash");
     }

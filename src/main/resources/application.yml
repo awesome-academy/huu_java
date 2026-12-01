@@ -185,7 +185,7 @@ app:
     connection-timeout: 5s
   # SOAP (config/properties/SoapProperties)
   soap:
-    # Body tối đa của một request tới /ws/** (1KB–1MB). Lớn hơn → 413, không parse. Request hợp lệ chỉ vài trăm byte.
+    # Body tối đa của một request tới /ws/** (1KB–1MB). Lớn hơn → 400, ngừng đọc ở giới hạn. Request hợp lệ chỉ vài trăm byte.
     max-request-size: 64KB
     # SOAP CLIENT: dịch vụ tỷ giá bên ngoài (hợp đồng xsd/exchange-rate.xsd) — dashboard admin hiện doanh thu quy đổi USD.
     # service/soap/ExchangeRateService giữ tỷ giá trong bộ nhớ; job nền làm mới, request không bao giờ gọi SOAP.

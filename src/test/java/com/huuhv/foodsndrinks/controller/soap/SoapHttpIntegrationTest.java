@@ -316,19 +316,24 @@ class SoapHttpIntegrationTest extends AbstractRealtimeIntegrationTest {
     }
 
     @Test
-    void oversizedBody_is413_withOrWithoutContentLength() throws Exception {
+    void oversizedBody_is400_withOrWithoutContentLength_whileAValidBodyUnderTheLimitIsServed() throws Exception {
         User user = createUser(Role.ROLE_USER);
+        // app.soap.max-request-size = 64KB (mặc định của SaajSoapMessageFactory là 10MB)
         byte[] huge = envelope(getProducts("<!-- " + "x".repeat(70_000) + " -->")).getBytes(StandardCharsets.UTF_8);
+        byte[] underLimit = envelope(getProducts("<!-- " + "x".repeat(60_000) + " -->"))
+                .getBytes(StandardCharsets.UTF_8);
 
-        // Có Content-Length: bị từ chối trước khi đọc body
         HttpResponse<String> declared = send(user.getUsername(), PASSWORD,
                 HttpRequest.BodyPublishers.ofByteArray(huge));
-        // Chunked (không Content-Length): bị cắt khi đọc quá giới hạn
+        // Chunked (không Content-Length): cũng bị dừng khi đọc quá giới hạn
         HttpResponse<String> chunked = send(user.getUsername(), PASSWORD,
                 HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(huge)));
+        HttpResponse<String> served = send(user.getUsername(), PASSWORD,
+                HttpRequest.BodyPublishers.ofByteArray(underLimit));
 
-        assertThat(declared.statusCode()).isEqualTo(413);
-        assertThat(chunked.statusCode()).isEqualTo(413);
+        assertThat(served.statusCode()).isEqualTo(200);
+        assertThat(declared.statusCode()).isEqualTo(400);
+        assertThat(chunked.statusCode()).isEqualTo(400);
         assertThat(declared.body()).isEmpty();
         assertThat(chunked.body()).isEmpty();
     }

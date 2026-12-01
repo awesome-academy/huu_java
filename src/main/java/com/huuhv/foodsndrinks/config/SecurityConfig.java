@@ -16,18 +16,14 @@ import com.huuhv.foodsndrinks.security.CustomOidcUserService;
 import com.huuhv.foodsndrinks.security.CustomUserDetailsService;
 import com.huuhv.foodsndrinks.security.JwtAuthenticationFilter;
 import com.huuhv.foodsndrinks.security.LoginAttemptAwareAuthenticationProvider;
-import com.huuhv.foodsndrinks.security.SessionAuthenticationTimeStore;
 import com.huuhv.foodsndrinks.security.SoapBasicAuthenticationProvider;
 import com.huuhv.foodsndrinks.security.OAuth2LoginFailureHandler;
 import com.huuhv.foodsndrinks.security.RegistrationRateLimitFilter;
-import com.huuhv.foodsndrinks.security.RequestBodySizeLimitFilter;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
 import com.huuhv.foodsndrinks.service.security.AccountStatusService;
-import com.huuhv.foodsndrinks.service.security.AuthenticationClock;
 import com.huuhv.foodsndrinks.service.security.LoginAttemptService;
 import com.huuhv.foodsndrinks.service.security.RegistrationRateLimitService;
 import com.huuhv.foodsndrinks.service.websocket.StompDestinations;
-import com.huuhv.foodsndrinks.utils.SessionAuthenticationTime;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -69,10 +65,8 @@ import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.security.web.authentication.AuthenticationFailureHandler;
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
-import org.springframework.security.web.authentication.ExceptionMappingAuthenticationFailureHandler;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
-import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy;
 import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
 import org.springframework.web.cors.CorsConfiguration;
@@ -190,12 +184,19 @@ public class SecurityConfig {
                 .permissionsPolicyHeader(permissions -> permissions.policy(PERMISSIONS_POLICY));
     }
 
-    /** Form login: bị chặn do sai quá nhiều lần → /login?locked=true, lỗi khác → thông báo chung /login?error=true. */
-    private static AuthenticationFailureHandler formLoginFailureHandler() {
-        ExceptionMappingAuthenticationFailureHandler handler = new ExceptionMappingAuthenticationFailureHandler();
-        handler.setDefaultFailureUrl("/login?error=true");
-        handler.setExceptionMappings(Map.of(LoginThrottledException.class.getName(), "/login?locked=true"));
-        return handler;
+    /**
+     * Form login: bị chặn do sai quá nhiều lần → /login?locked=true, lỗi khác → thông báo chung /login?error=true.
+     * <p>
+     * Chỉ redirect — KHÔNG dùng {@code SimpleUrlAuthenticationFailureHandler}/{@code ExceptionMappingAuthenticationFailureHandler}
+     * có {@code defaultFailureUrl}: chúng cất exception vào session ({@code SPRING_SECURITY_LAST_EXCEPTION}), mà exception
+     * do {@code ProviderManager} ném giữ request đăng nhập kèm MẬT KHẨU ĐÃ GÕ dạng rõ
+     * ({@code AuthenticationException#getAuthenticationRequest}); session được Spring Session JDBC serialize vào DB và
+     * attribute đó còn nguyên sau khi đăng nhập đúng. Trang /login chỉ đọc query param ({@code LoginFailureSessionTest}).
+     */
+    static AuthenticationFailureHandler formLoginFailureHandler() {
+        DefaultRedirectStrategy redirectStrategy = new DefaultRedirectStrategy();
+        return (request, response, exception) -> redirectStrategy.sendRedirect(request, response,
+                exception instanceof LoginThrottledException ? "/login?locked=true" : "/login?error=true");
     }
 
     /** jwtAuthFilter is a @Component, so Boot would also auto-register it as a servlet filter for EVERY
@@ -280,7 +281,7 @@ public class SecurityConfig {
      */
     @Bean
     @Order(3)
-    public SecurityFilterChain soapSecurityFilterChain(HttpSecurity http, SoapProperties soapProperties,
+    public SecurityFilterChain soapSecurityFilterChain(HttpSecurity http,
                                                        CustomUserDetailsService userDetailsService,
                                                        PasswordEncoder passwordEncoder,
                                                        LoginAttemptService loginAttemptService,
@@ -307,22 +308,15 @@ public class SecurityConfig {
                         .anyRequest().hasAnyRole("USER", "ADMIN")
                 )
                 .httpBasic(basic -> basic.realmName(SOAP_REALM).authenticationEntryPoint(unauthorized))
-                .exceptionHandling(ex -> ex.authenticationEntryPoint(unauthorized))
-                // Chặn body quá lớn trước khi SAAJ parse (mọi tài khoản tự đăng ký đều gọi được SOAP)
-                .addFilterAfter(new RequestBodySizeLimitFilter(soapProperties.maxRequestSize().toBytes()),
-                        BasicAuthenticationFilter.class);
+                // Body quá lớn: giới hạn ở SaajSoapMessageFactory (WebServiceConfig#messageFactory)
+                .exceptionHandling(ex -> ex.authenticationEntryPoint(unauthorized));
 
         return http.build();
     }
 
     @Bean
-    public AuthenticationSuccessHandler customAuthenticationSuccessHandler(AuthenticationClock authenticationClock) {
+    public AuthenticationSuccessHandler customAuthenticationSuccessHandler() {
         return (HttpServletRequest request, HttpServletResponse response, Authentication authentication) -> {
-
-            // Form + OAuth2: ghi mốc xác thực vào session — session đăng nhập trước lần đổi mật khẩu gần nhất bị huỷ
-            // (AccountStatusService). Đồng hồ DB: cùng nguồn với users.password_changed_at dù hai mốc được ghi ở hai
-            // instance khác nhau. Remember-me ghi ở AuditingRememberMeServices.
-            SessionAuthenticationTime.stamp(request, authenticationClock.now());
 
             // Honor any saved request (e.g. user was trying to access /profile before being redirected to /login)
             var requestCache = new HttpSessionRequestCache();
@@ -372,10 +366,9 @@ public class SecurityConfig {
     /** Remember-me (cookie ký HMAC, 7 ngày) có ghi audit log khi cookie bị từ chối — xem AuditingRememberMeServices. */
     @Bean
     public AuditingRememberMeServices rememberMeServices(CustomUserDetailsService userDetailsService,
-                                                         AuditLogService auditLogService,
-                                                         AuthenticationClock authenticationClock) {
+                                                         AuditLogService auditLogService) {
         AuditingRememberMeServices services = new AuditingRememberMeServices(rememberMeKey, userDetailsService,
-                auditLogService, authenticationClock);
+                auditLogService);
         services.setTokenValiditySeconds(7 * 24 * 60 * 60);
         services.setParameter("remember-me");
         return services;
@@ -389,7 +382,6 @@ public class SecurityConfig {
                                                        AccountStatusService accountStatusService,
                                                        AuditLogService auditLogService,
                                                        RegistrationRateLimitService registrationRateLimitService,
-                                                       SessionAuthenticationTimeStore sessionAuthenticationTimeStore,
                                                        AuthenticationSuccessHandler customAuthenticationSuccessHandler)
             throws Exception {
         http
@@ -464,8 +456,7 @@ public class SecurityConfig {
                 )
                 // Huỷ session của tài khoản bị khoá/đổi role sau khi đăng nhập. Sau remember-me, trước anonymous: request
                 // bị huỷ session đi tiếp như khách
-                .addFilterBefore(new AccountStatusFilter(accountStatusService, auditLogService, rememberMeServices,
-                                sessionAuthenticationTimeStore),
+                .addFilterBefore(new AccountStatusFilter(accountStatusService, auditLogService, rememberMeServices),
                         AnonymousAuthenticationFilter.class)
                 // Giới hạn POST /register theo IP — trước khi validation của form (gồm Pwned Passwords) chạy
                 .addFilterBefore(new RegistrationRateLimitFilter(registrationRateLimitService),

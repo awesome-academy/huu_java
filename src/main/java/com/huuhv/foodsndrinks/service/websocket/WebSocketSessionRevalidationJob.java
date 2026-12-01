@@ -76,7 +76,7 @@ public class WebSocketSessionRevalidationJob {
                 continue;
             }
             Optional<String> reason = AccountStatusService.revocationReason(
-                    statuses.get(tracked.username()), tracked.authorities(), tracked.authenticatedAt());
+                    statuses.get(tracked.username()), tracked.authorities());
             if (reason.isPresent()) {
                 if (tracker.revoke(tracked.session())) {
                     auditLogService.webSocketSessionRevoked(tracked.username(), reason.get());

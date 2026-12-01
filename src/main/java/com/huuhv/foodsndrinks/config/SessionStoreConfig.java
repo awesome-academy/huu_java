@@ -7,6 +7,7 @@ import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.session.jdbc.MySqlJdbcIndexedSessionRepositoryCustomizer;
 import org.springframework.session.jdbc.config.annotation.SpringSessionDataSource;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
@@ -40,6 +41,12 @@ import javax.sql.DataSource;
  * Dọn session hết hạn: job có sẵn của Spring Session ({@code spring.session.jdbc.cleanup-cron}, mặc định mỗi phút) chạy
  * trên MỌI instance, không ShedLock — ngoại lệ có chủ ý như {@code AttemptLimitCleanupJob}: chỉ là một câu
  * {@code DELETE ... WHERE EXPIRY_TIME < ?}, chạy trùng thì instance sau xoá 0 dòng.
+ * <p>
+ * <b>Request song song của cùng một session</b> (bấm "Lưu" hai lần, hai tab): mỗi request nạp session riêng rồi lưu phần
+ * thay đổi lúc response commit. Spring Session thêm attribute MỚI bằng {@code INSERT} thường, nên hai request cùng thêm
+ * một attribute (vd. flash message của {@code RedirectAttributes}) thì request sau lỗi trùng khoá chính
+ * {@code (SESSION_PRIMARY_ID, ATTRIBUTE_NAME)} → 500. {@link MySqlJdbcIndexedSessionRepositoryCustomizer} (có sẵn trong
+ * {@code spring-session-jdbc}) đổi câu đó thành {@code INSERT ... ON DUPLICATE KEY UPDATE}: request sau ghi đè giá trị.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(SessionStoreProperties.class)
@@ -62,6 +69,12 @@ public class SessionStoreConfig {
         dataSource.setMinimumIdle(Math.min(2, properties.poolSize()));
         dataSource.setConnectionTimeout(properties.connectionTimeout().toMillis());
         return dataSource;
+    }
+
+    /** Thêm attribute bằng {@code INSERT ... ON DUPLICATE KEY UPDATE} — xem javadoc của lớp. */
+    @Bean
+    public MySqlJdbcIndexedSessionRepositoryCustomizer mySqlSessionRepositoryCustomizer() {
+        return new MySqlJdbcIndexedSessionRepositoryCustomizer();
     }
 
     /** {@code REQUIRES_NEW} như mặc định của Spring Session: ghi session không dính vào transaction của người gọi. */

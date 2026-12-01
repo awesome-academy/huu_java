@@ -173,15 +173,22 @@ class MultiInstanceRealtimeIntegrationTest extends AbstractRealtimeIntegrationTe
         BrowserSession otherBrowser = login(user);   // trình duyệt 2 (cookie riêng), cùng tài khoản
         String sessionBeforeChange = changer.sessionCookie();
 
-        // Trình duyệt 1 đổi mật khẩu; request rơi vào B (session, token CSRF và mốc xác thực đều đọc từ kho dùng chung)
-        HttpResponse<String> changed = changer.onInstance(portB()).post("/profile/edit", Map.of(
-                "fullName", user.getFullName(),
-                "email", user.getEmail(),
-                "phone", "09" + ThreadLocalRandom.current().nextInt(10_000_000, 100_000_000),
-                "currentPassword", PASSWORD,
-                "newPassword", "realtime-pass-456-new",
-                "confirmNewPassword", "realtime-pass-456-new",
-                "_csrf", changer.csrfToken()));
+        // Trình duyệt 1 đổi mật khẩu; request rơi vào B (session và token CSRF đều đọc từ kho dùng chung). Session của
+        // trình duyệt 2 bị xoá khỏi kho ngay trong request này
+        HttpResponse<String> changed;
+        try (AuditLogTestSupport audit = new AuditLogTestSupport()) {
+            changed = changer.onInstance(portB()).post("/profile/edit", Map.of(
+                    "fullName", user.getFullName(),
+                    "email", user.getEmail(),
+                    "phone", "09" + ThreadLocalRandom.current().nextInt(10_000_000, 100_000_000),
+                    "currentPassword", PASSWORD,
+                    "newPassword", "realtime-pass-456-new",
+                    "confirmNewPassword", "realtime-pass-456-new",
+                    "_csrf", changer.csrfToken()));
+
+            assertThat(audit.lines()).anySatisfy(line -> assertThat(line).contains("event.action=SESSION_REVOKED",
+                    "event.reason=PASSWORD_CHANGED", "username=" + user.getUsername()));
+        }
         assertThat(changed.statusCode()).isEqualTo(302);
         assertThat(changed.headers().firstValue("Location").orElse("")).endsWith("/profile");
 
@@ -190,13 +197,8 @@ class MultiInstanceRealtimeIntegrationTest extends AbstractRealtimeIntegrationTe
         assertThat(changer.get("/profile").statusCode()).isEqualTo(200);
         assertThat(changer.onInstance(portB()).get("/profile").statusCode()).isEqualTo(200);
 
-        // Trình duyệt kia (đăng nhập bằng mật khẩu cũ): bị huỷ ở request kế tiếp, tới instance nào cũng vậy
-        try (AuditLogTestSupport audit = new AuditLogTestSupport()) {
-            assertThat(redirectsToLogin(otherBrowser.get("/profile"))).isTrue();
-
-            assertThat(audit.lines()).anySatisfy(line -> assertThat(line).contains("event.action=SESSION_REVOKED",
-                    "event.reason=PASSWORD_CHANGED", "username=" + user.getUsername()));
-        }
+        // Trình duyệt kia (đăng nhập bằng mật khẩu cũ): đã đăng xuất, tới instance nào cũng vậy
+        assertThat(redirectsToLogin(otherBrowser.get("/profile"))).isTrue();
         assertThat(redirectsToLogin(otherBrowser.onInstance(portB()).get("/profile"))).isTrue();
     }
 

@@ -1,10 +1,8 @@
 package com.huuhv.foodsndrinks.config;
 
 import com.huuhv.foodsndrinks.repository.HttpSessionStoreRepository;
-import com.huuhv.foodsndrinks.security.SessionAuthenticationTimeStore;
 import com.huuhv.foodsndrinks.config.properties.SessionStoreProperties;
 import com.huuhv.foodsndrinks.support.IntegrationTest;
-import com.huuhv.foodsndrinks.utils.SessionAuthenticationTime;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,7 +28,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,7 +52,6 @@ class SessionStoreConfigTest {
     @Autowired private ApplicationContext context;
     @Autowired private Environment environment;
     @Autowired private HttpSessionStoreRepository httpSessionStoreRepository;
-    @Autowired private SessionAuthenticationTimeStore sessionAuthenticationTimeStore;
 
     @Test
     void sessionPool_isASecondPool_andTheAutoConfiguredPrimaryPoolIsStillThere() throws Exception {
@@ -97,15 +93,13 @@ class SessionStoreConfigTest {
     }
 
     @Test
-    void session_withSecurityContextAndAuthenticationTime_isReadBackIntact() {
-        Instant authenticatedAt = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    void session_withSecurityContext_isReadBackIntact_andIndexedByPrincipalName() {
         User principal = new User("alice", "", AuthorityUtils.createAuthorityList("ROLE_USER"));
         SecurityContext securityContext = new SecurityContextImpl(
                 UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities()));
 
         String id = create(sessionRepository, Duration.ofMinutes(30), Instant.now(), session -> {
             session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, securityContext);
-            session.setAttribute(SessionAuthenticationTime.ATTRIBUTE, authenticatedAt.toEpochMilli());
         });
         try {
             Session restored = sessionRepository.findById(id);
@@ -114,13 +108,39 @@ class SessionStoreConfigTest {
             SecurityContext restoredContext =
                     restored.getAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
             assertThat(restoredContext.getAuthentication().getName()).isEqualTo("alice");
-            assertThat(restored.<Long>getAttribute(SessionAuthenticationTime.ATTRIBUTE))
-                    .isEqualTo(authenticatedAt.toEpochMilli());
             assertThat(restored.getMaxInactiveInterval()).isEqualTo(Duration.ofMinutes(30));
+            // Đổi mật khẩu tìm session theo tên user (UserSessionService): index PRINCIPAL_NAME lấy từ SecurityContext
+            assertThat(sessionRepository.findByPrincipalName("alice")).containsKey(id);
         } finally {
             sessionRepository.deleteById(id);
         }
         assertThat(rowsOf(id)).isZero();
+    }
+
+    @Test
+    void concurrentRequestsOfOneSession_addingTheSameAttribute_doNotFailOnTheDuplicateKey() {
+        // Bấm "Lưu" hai lần: hai request nạp cùng session (chưa có flash), cùng thêm flash rồi cùng lưu
+        String id = create(sessionRepository, Duration.ofMinutes(30), Instant.now(),
+                session -> session.setAttribute("marker", "live"));
+        try {
+            Session first = sessionRepository.findById(id);
+            Session second = sessionRepository.findById(id);
+            first.setAttribute("flash", "first");
+            second.setAttribute("flash", "second");
+
+            save(sessionRepository, first);
+            save(sessionRepository, second);   // INSERT thường: DuplicateKeyException
+
+            Session stored = sessionRepository.findById(id);
+            assertThat(stored.<String>getAttribute("flash")).isEqualTo("second");
+        } finally {
+            sessionRepository.deleteById(id);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <S extends Session> void save(SessionRepository<S> repository, Session session) {
+        repository.save((S) session);
     }
 
     @Test
@@ -166,30 +186,6 @@ class SessionStoreConfigTest {
             sessionRepository.deleteById(live);
             sessionRepository.deleteById(expired);
         }
-    }
-
-    @Test
-    void authenticationTime_isWrittenStraightIntoTheStoredSession_andReadBack() {
-        Instant loggedInAt = Instant.parse("2026-11-28T01:00:00.123Z");
-        Instant passwordChangedAt = Instant.parse("2026-11-28T02:00:00.456Z");
-        String id = create(sessionRepository, Duration.ofMinutes(30), Instant.now(),
-                session -> session.setAttribute(SessionAuthenticationTime.ATTRIBUTE, loggedInAt.toEpochMilli()));
-        try {
-            assertThat(sessionAuthenticationTimeStore.reload(id)).isEqualTo(loggedInAt);
-
-            assertThat(sessionAuthenticationTimeStore.persist(id, passwordChangedAt)).isTrue();
-
-            // Request khác của cùng session thấy ngay, không chờ request đang chạy lưu session lúc response commit
-            Session stored = sessionRepository.findById(id);
-            assertThat(stored.<Long>getAttribute(SessionAuthenticationTime.ATTRIBUTE))
-                    .isEqualTo(passwordChangedAt.toEpochMilli());
-            assertThat(sessionAuthenticationTimeStore.reload(id)).isEqualTo(passwordChangedAt);
-        } finally {
-            sessionRepository.deleteById(id);
-        }
-        // Session không có trong kho (mới tạo trong request hiện tại) → người gọi ghi vào session của request
-        assertThat(sessionAuthenticationTimeStore.persist(id, passwordChangedAt)).isFalse();
-        assertThat(sessionAuthenticationTimeStore.reload(id)).isNull();
     }
 
     @Test

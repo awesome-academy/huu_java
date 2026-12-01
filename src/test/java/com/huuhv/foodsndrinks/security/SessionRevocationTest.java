@@ -33,8 +33,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Session web đang đăng nhập bị huỷ ngay ở request tiếp theo khi admin khoá tài khoản, đổi role, hoặc khi mật khẩu được
- * đổi/đặt lại sau lúc session đó đăng nhập ({@link AccountStatusFilter}), thay vì dùng tiếp tới khi session hết hạn.
+ * Session web đang đăng nhập bị huỷ ngay ở request tiếp theo khi admin khoá tài khoản hoặc đổi role
+ * ({@link AccountStatusFilter}), và bị xoá khỏi kho ngay lúc mật khẩu được đổi/đặt lại ({@code UserSessionService}),
+ * thay vì dùng tiếp tới khi session hết hạn.
  * <p>
  * Session nằm trong kho Spring Session JDBC (filter của nó chạy cả trong MockMvc): "trình duyệt" của test là COOKIE
  * session mà response trả về, mang theo từng request — {@code MockHttpSession} không còn tác dụng vì Spring Session bỏ
@@ -59,7 +60,6 @@ class SessionRevocationTest {
     @Autowired private UserRepository userRepository;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private UserService userService;
-    @Autowired private SessionAuthenticationTimeStore sessionAuthenticationTimeStore;
 
     private User createUser(String username, Role role) {
         return userRepository.saveAndFlush(User.builder()
@@ -203,7 +203,15 @@ class SessionRevocationTest {
         Cookie changer = login(user.getUsername());
         Cookie otherBrowser = login(user.getUsername());
 
-        Cookie afterChange = sessionOf(changeOwnPassword(user, changer, null));
+        Cookie afterChange;
+        try (AuditLogTestSupport audit = new AuditLogTestSupport()) {
+            afterChange = sessionOf(changeOwnPassword(user, changer, null));
+
+            // Session của trình duyệt kia bị xoá khỏi kho NGAY trong request đổi mật khẩu — đúng một session
+            assertThat(audit.lines()).filteredOn(line -> line.contains("SESSION_REVOKED")).containsExactly(
+                    "Session revoked event.action=SESSION_REVOKED event.outcome=success"
+                            + " event.reason=PASSWORD_CHANGED username=pwdself source.ip=127.0.0.1");
+        }
 
         // Session vừa đổi mật khẩu: dùng tiếp được dưới id MỚI; id cũ (có thể đã lộ) không còn giá trị
         assertThat(afterChange.getValue()).isNotEqualTo(changer.getValue());
@@ -211,34 +219,25 @@ class SessionRevocationTest {
         mockMvc.perform(get("/profile").cookie(afterChange)).andExpect(status().isOk());
         assertThat(isLoggedIn(changer)).isFalse();
 
-        // Session đăng nhập bằng mật khẩu cũ ở trình duyệt khác: bị huỷ ở request kế tiếp của nó
-        try (AuditLogTestSupport audit = new AuditLogTestSupport()) {
-            mockMvc.perform(get("/profile").cookie(otherBrowser))
-                    .andExpect(redirectedUrl("/login"))
-                    .andExpect(cookie().maxAge(REMEMBER_ME, 0));
-
-            assertThat(audit.lines()).containsExactly("Session revoked event.action=SESSION_REVOKED"
-                    + " event.outcome=success event.reason=PASSWORD_CHANGED username=pwdself source.ip=127.0.0.1");
-        }
+        // Session đăng nhập bằng mật khẩu cũ ở trình duyệt khác: không còn trong kho → khách
+        mockMvc.perform(get("/profile").cookie(otherBrowser)).andExpect(redirectedUrl("/login"));
         assertThat(isLoggedIn(otherBrowser)).isFalse();
         assertThat(isLoggedIn(afterChange)).isTrue();
     }
 
     @Test
-    void requestOfTheChangingSession_betweenPasswordCommitAndSessionSave_isNotRevoked() throws Exception {
-        // POST /profile/edit commit mật khẩu mới TRƯỚC khi response của nó lưu session (Spring Session lưu lúc response
-        // commit). Request song song của chính session đó (polling 2s của trang import, tab khác) rơi vào khoảng giữa
-        // chỉ thấy những gì đã nằm trong kho session: mốc xác thực phải được ghi thẳng vào kho trước commit
+    void requestOfTheChangingSession_beforeItsResponseIsSaved_isNotAffected() throws Exception {
+        // POST /profile/edit commit mật khẩu mới TRƯỚC khi response của nó đổi id + lưu session (Spring Session lưu lúc
+        // response commit). Request song song của chính session đó (polling 2s của trang import, tab khác) rơi vào
+        // khoảng giữa vẫn phải đăng nhập: session hiện tại được giữ lại theo id CŨ — id đang nằm trong kho
         User user = createUser("pwdrace", Role.ROLE_USER);
         Cookie changer = login(user.getUsername());
         Cookie otherBrowser = login(user.getUsername());
         String changerSessionId = new String(Base64.getDecoder().decode(changer.getValue()), StandardCharsets.UTF_8);
 
-        // Đúng bước của PasswordChangeSessionHandler#stampCurrentSession, dừng trước khi response của POST lưu session
-        userService.updateProfile(user.getId(), new ProfileUpdateReqDto(user.getFullName(), user.getEmail(),
-                        randomPhone(), PASSWORD, NEW_PASSWORD, NEW_PASSWORD),
-                passwordChangedAt -> assertThat(sessionAuthenticationTimeStore.persist(changerSessionId,
-                        passwordChangedAt)).isTrue());
+        // Chỉ phần của UserService (transaction đổi mật khẩu), dừng trước khi response của POST đổi id session
+        assertThat(userService.updateProfile(user.getId(), new ProfileUpdateReqDto(user.getFullName(), user.getEmail(),
+                randomPhone(), PASSWORD, NEW_PASSWORD, NEW_PASSWORD), changerSessionId)).isTrue();
 
         assertThat(isLoggedIn(changer)).isTrue();
         assertThat(isLoggedIn(otherBrowser)).isFalse();
@@ -258,7 +257,7 @@ class SessionRevocationTest {
         assertThat(newCookie.getMaxAge()).isPositive();
         mockMvc.perform(get("/profile").cookie(oldCookie)).andExpect(redirectedUrl("/login"));
 
-        // Session mới tạo bằng cookie mới là một lần xác thực SAU khi đổi mật khẩu → không bị huỷ
+        // Cookie mới đăng nhập được, và session nó tạo không bị huỷ
         try (AuditLogTestSupport audit = new AuditLogTestSupport()) {
             MvcResult autoLogin = mockMvc.perform(get("/profile").cookie(newCookie))
                     .andExpect(status().isOk()).andReturn();
@@ -288,19 +287,19 @@ class SessionRevocationTest {
         UserEditReqDto reset = userService.getUserForEdit(user.getId());
         reset.setPhone(randomPhone());
         reset.setNewPassword(NEW_PASSWORD);
-        userService.updateUser(user.getId(), reset);
-
         try (AuditLogTestSupport audit = new AuditLogTestSupport()) {
-            mockMvc.perform(get("/profile").cookie(first)).andExpect(redirectedUrl("/login"));
-            mockMvc.perform(get("/").cookie(second)).andExpect(status().isOk());   // trang public: tiếp tục như khách
+            userService.updateUser(user.getId(), reset);
 
             assertThat(audit.lines()).filteredOn(line -> line.contains("SESSION_REVOKED")).hasSize(2)
                     .allSatisfy(line -> assertThat(line).contains("event.reason=PASSWORD_CHANGED", "username=pwdreset"));
         }
+
+        mockMvc.perform(get("/profile").cookie(first)).andExpect(redirectedUrl("/login"));
+        mockMvc.perform(get("/").cookie(second)).andExpect(status().isOk());   // trang public: tiếp tục như khách
         assertThat(isLoggedIn(first)).isFalse();
         assertThat(isLoggedIn(second)).isFalse();
 
-        // Đăng nhập lại bằng mật khẩu mới: session mới (xác thực sau mốc đổi) không bị huỷ
+        // Đăng nhập lại bằng mật khẩu mới: session mới không bị huỷ
         Cookie fresh = sessionOf(loginResult(user.getUsername(), NEW_PASSWORD));
         mockMvc.perform(get("/profile").cookie(fresh)).andExpect(status().isOk());
         mockMvc.perform(get("/profile").cookie(fresh)).andExpect(status().isOk());

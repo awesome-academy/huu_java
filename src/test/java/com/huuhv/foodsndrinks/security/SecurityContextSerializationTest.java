@@ -128,13 +128,10 @@ class SecurityContextSerializationTest {
     }
 
     @Test
-    void csrfToken_andAuthenticationTime_surviveTheSessionStore() throws Exception {
+    void csrfToken_survivesTheSessionStore() throws Exception {
         DefaultCsrfToken token = new DefaultCsrfToken("X-CSRF-TOKEN", "_csrf", "token-value");
-        // Kiểu của attribute mốc xác thực (SessionAuthenticationTime.stamp ghi Long epoch-millis)
-        Long authenticatedAt = Instant.now().toEpochMilli();
 
         assertThat(((DefaultCsrfToken) serializeAndRead(token)).getToken()).isEqualTo("token-value");
-        assertThat(serializeAndRead(authenticatedAt)).isEqualTo(authenticatedAt);
     }
 
     /** Đặt vào {@code SecurityContext} như {@code HttpSessionSecurityContextRepository} rồi serialize → deserialize. */

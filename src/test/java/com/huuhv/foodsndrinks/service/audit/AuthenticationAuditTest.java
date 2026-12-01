@@ -8,8 +8,6 @@ import com.huuhv.foodsndrinks.security.AuditingRememberMeServices;
 import com.huuhv.foodsndrinks.security.DisabledOAuth2AccountException;
 import com.huuhv.foodsndrinks.security.OAuth2EmailConflictException;
 import com.huuhv.foodsndrinks.security.OAuth2LoginFailureHandler;
-import com.huuhv.foodsndrinks.service.security.AuthenticationClock;
-import com.huuhv.foodsndrinks.utils.SessionAuthenticationTime;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +37,6 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 
@@ -271,9 +268,6 @@ class AuthenticationAuditTest {
     // Remember-me cookie bị từ chối (không sinh event)
     // -------------------------------------------------------
 
-    /** "Bây giờ" theo đồng hồ DB lúc remember-me đăng nhập. */
-    private static final Instant REMEMBER_ME_LOGIN_AT = Instant.parse("2026-11-28T00:00:00Z");
-
     private AuditingRememberMeServices rememberMeServices() {
         return rememberMeServices(false);
     }
@@ -281,8 +275,7 @@ class AuthenticationAuditTest {
     private AuditingRememberMeServices rememberMeServices(boolean disabled) {
         UserDetailsService userDetailsService = username -> User.withUsername(username)
                 .password("{noop}pw").authorities("ROLE_USER").disabled(disabled).build();
-        AuthenticationClock clock = mock(AuthenticationClock.class, invocation -> REMEMBER_ME_LOGIN_AT);
-        return new AuditingRememberMeServices("test-key", userDetailsService, auditLogService, clock);
+        return new AuditingRememberMeServices("test-key", userDetailsService, auditLogService);
     }
 
     /** Cookie remember-me có chữ ký hợp lệ, do chính TokenBasedRememberMeServices sinh ra khi đăng nhập. */
@@ -307,7 +300,7 @@ class AuthenticationAuditTest {
 
         assertThat(audit.lines()).containsExactly("Login failed event.action=LOGIN_FAILURE event.outcome=failure"
                 + " event.reason=DISABLED auth.method=REMEMBER_ME username=alice source.ip=10.0.0.7");
-        // Mốc xác thực chỉ ghi khi đăng nhập thành công thật: cookie của tài khoản bị khoá không tạo session nào
+        // Cookie của tài khoản bị khoá không tạo session nào (một dòng SPRING_SESSION)
         assertThat(request.getSession(false)).isNull();
     }
 
@@ -320,7 +313,6 @@ class AuthenticationAuditTest {
         assertThat(rememberMeServices().autoLogin(request, new MockHttpServletResponse())).isNotNull();
 
         assertThat(audit.lines()).isEmpty();
-        assertThat(SessionAuthenticationTime.of(request.getSession(false))).isEqualTo(REMEMBER_ME_LOGIN_AT);
     }
 
     @Test

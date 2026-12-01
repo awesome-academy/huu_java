@@ -52,7 +52,7 @@ Web console của broker: `http://localhost:8161` (tài khoản `ARTEMIS_USER`/`
 | Ở `/login`, nhập sai mật khẩu của `khach1` **5 lần** | Lần kế tiếp (kể cả nhập đúng mật khẩu): bị chuyển tới `/login?locked=true` với thông báo tạm khoá — khoá 15 phút. Gỡ nhanh khi demo: `DELETE FROM attempt_limits;` |
 | `docker compose logs app \| grep AUDIT \| tail -8` | Các dòng `LOGIN_FAILURE` (`event.reason=BAD_CREDENTIALS`), rồi `LOGIN_LOCKOUT` — có username, IP; **không** có mật khẩu |
 | `curl -si http://localhost:8080/login \| grep -i x-request-id`, rồi `docker compose logs app \| grep <giá trị đó>` | Mỗi request một `requestId` do server sinh, in trong **mọi** dòng log của request đó (kể cả thread `@Async`) và trả về ở header `X-Request-Id` |
-| **Đổi mật khẩu đăng xuất thiết bị khác:** `khach1` đăng nhập ở cả B và một trình duyệt thứ ba C. Ở B vào `/profile/edit` đổi mật khẩu | B vẫn đăng nhập. C tải lại trang → bị đưa về `/login`; audit `SESSION_REVOKED event.reason=PASSWORD_CHANGED` |
+| **Đổi mật khẩu đăng xuất thiết bị khác:** `khach1` đăng nhập ở cả B và một trình duyệt thứ ba C. Ở B vào `/profile/edit` đổi mật khẩu | B vẫn đăng nhập. Audit `SESSION_REVOKED event.reason=PASSWORD_CHANGED` ghi ngay lúc đổi (session của C bị xoá khỏi bảng `SPRING_SESSION`); C tải lại trang → bị đưa về `/login` |
 | A khoá `khach1` ở `/admin/users` | Request kế tiếp của B về `/login` (`SESSION_REVOKED event.reason=DISABLED`); socket realtime của B bị đóng trong ≤ 60 giây |
 
 File log: `logs/foodsndrinks.log` (text). Profile `prod` có thêm `logs/<INSTANCE_ID>/audit.log` dạng JSON (ECS).

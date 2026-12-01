@@ -27,7 +27,7 @@ Class JAXB (`com.huuhv.foodsndrinks.soap.store.*`) được **sinh lúc build** 
 - Tài khoản chỉ đăng nhập bằng Google/Facebook/X (không có mật khẩu) không dùng được SOAP.
 - **Phân quyền theo dữ liệu:** `GetOrderStatus` chỉ trả đơn của chính người gọi; `ROLE_ADMIN` xem được mọi đơn. Đơn của người khác được trả lời **y hệt** đơn không tồn tại (chống dò mã đơn).
 - **Request được validate theo XSD** trước khi tới code; response cũng được validate trước khi gửi.
-- **Giới hạn kích thước:** body tối đa `app.soap.max-request-size` (64 KB) → `413`.
+- **Giới hạn kích thước:** body tối đa `app.soap.max-request-size` (64 KB) — server ngừng đọc ở giới hạn, trả `400` không body (cùng mã với XML hỏng).
 - **XML không đọc được, không phải SOAP, hoặc có `<!DOCTYPE>`** → `400` không body. DTD bị từ chối nên không có XXE.
 - Prod: chỉ gọi qua HTTPS (HTTP Basic gửi mật khẩu ở dạng base64, không mã hoá).
 
@@ -129,9 +129,8 @@ Lỗi ở tầng HTTP (không có SOAP envelope trong response):
 | Mã | Khi nào |
 |---|---|
 | `401` | Thiếu/sai HTTP Basic, tài khoản bị khoá hoặc đang bị tạm khoá vì đăng nhập sai nhiều lần |
-| `400` | Body không phải XML/SOAP hợp lệ, hoặc có `<!DOCTYPE>` |
+| `400` | Body không phải XML/SOAP hợp lệ, có `<!DOCTYPE>`, hoặc lớn hơn `app.soap.max-request-size` |
 | `405` | Không phải `POST` (trừ `GET /ws/foodsndrinks.wsdl`) |
-| `413` | Body lớn hơn `app.soap.max-request-size` |
 
 Mọi response có header `X-Request-Id` — gửi kèm khi báo lỗi để tra log.
 

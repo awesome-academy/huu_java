@@ -1,7 +1,6 @@
 package com.huuhv.foodsndrinks.service.websocket;
 
 import com.huuhv.foodsndrinks.repository.HttpSessionStoreRepository;
-import com.huuhv.foodsndrinks.utils.SessionAuthenticationTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -67,21 +66,15 @@ class SpringSessionHttpSessionLookupTest {
     }
 
     @Test
-    void handshake_recordsOnlyTheSessionIdAndItsAuthenticationTime() {
-        Instant authenticatedAt = Instant.parse("2026-11-28T03:00:00.123Z");
+    void handshake_recordsOnlyTheSessionId() {
         MockHttpSession httpSession = new MockHttpSession(null, "http-1");
-        httpSession.setAttribute(SessionAuthenticationTime.ATTRIBUTE, authenticatedAt.toEpochMilli());
+        httpSession.setAttribute("other", "value");
 
-        WebSocketSession stamped = handshake(httpSession);
-        WebSocketSession unstamped = handshake(new MockHttpSession(null, "http-2"));
+        WebSocketSession socket = handshake(httpSession);
 
-        assertThat(HttpSessionLookup.httpSessionId(stamped)).isEqualTo("http-1");
-        assertThat(HttpSessionLookup.authenticatedAt(stamped)).isEqualTo(authenticatedAt);
+        assertThat(HttpSessionLookup.httpSessionId(socket)).isEqualTo("http-1");
         // Không giữ tham chiếu tới object session của instance: mọi câu hỏi sau này đều đi qua kho dùng chung
-        assertThat(stamped.getAttributes()).containsOnlyKeys(
-                HttpSessionLookup.HTTP_SESSION_ID_ATTRIBUTE, HttpSessionLookup.AUTHENTICATED_AT_ATTRIBUTE);
-        // Session không mang mốc xác thực → null (job coi là cũ nếu mật khẩu đã từng đổi)
-        assertThat(HttpSessionLookup.authenticatedAt(unstamped)).isNull();
+        assertThat(socket.getAttributes()).containsOnlyKeys(HttpSessionLookup.HTTP_SESSION_ID_ATTRIBUTE);
     }
 
     @Test

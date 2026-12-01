@@ -12,8 +12,9 @@ import com.huuhv.foodsndrinks.exception.OAuthEmailConflictException;
 import com.huuhv.foodsndrinks.exception.ResourceNotFoundException;
 import com.huuhv.foodsndrinks.repository.UserRepository;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
-import com.huuhv.foodsndrinks.service.security.AuthenticationClock;
+import com.huuhv.foodsndrinks.service.security.AccountStatusService;
 import com.huuhv.foodsndrinks.service.security.LoginAttemptService;
+import com.huuhv.foodsndrinks.service.security.UserSessionService;
 import com.huuhv.foodsndrinks.utils.SlugUtils;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
@@ -26,8 +27,6 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.function.Consumer;
 
 @Service
 @Slf4j
@@ -38,7 +37,7 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
     private final AuditLogService auditLogService;
     private final LoginAttemptService loginAttemptService;
-    private final AuthenticationClock authenticationClock;
+    private final UserSessionService userSessionService;
 
     // -------------------------------------------------------
     // Existence checks (used by registration)
@@ -159,17 +158,16 @@ public class UserService {
     }
 
     /**
-     * @param beforePasswordChangeCommit chỉ gọi khi lần cập nhật này đổi mật khẩu: nhận đúng giá trị sắp ghi vào
-     *                                   {@code passwordChangedAt}, chạy TRƯỚC khi transaction commit — người gọi ghi mốc
-     *                                   xác thực của session hiện tại vào kho session ở đây
-     *                                   ({@code PasswordChangeSessionHandler#stampCurrentSession}), để request song song
-     *                                   của chính session đó không bị huỷ. Ném exception → không đổi gì.
-     * @return thời điểm đổi mật khẩu vừa ghi vào {@code passwordChangedAt} nếu lần cập nhật này có đổi mật khẩu; mọi
-     *         session khác của tài khoản bị huỷ ({@code AccountStatusService}). Rỗng nếu không đổi mật khẩu.
+     * Đổi mật khẩu thì MỌI session khác của tài khoản bị xoá khỏi kho session ({@link UserSessionService}), trước khi
+     * transaction commit: xoá lỗi → mật khẩu không đổi (không bao giờ có mật khẩu mới mà session cũ còn sống). Người gọi
+     * đổi id của session hiện tại SAU khi method trả về ({@code PasswordChangeSessionHandler}) — đổi trước thì kho chưa
+     * biết id mới và session hiện tại cũng bị xoá.
+     *
+     * @param currentSessionId session HTTP của chính request đổi mật khẩu — được giữ lại; {@code null} nếu không có
+     * @return {@code true} nếu lần cập nhật này có đổi mật khẩu
      */
     @Transactional
-    public Optional<Instant> updateProfile(Long id, ProfileUpdateReqDto dto,
-                                           Consumer<Instant> beforePasswordChangeCommit) {
+    public boolean updateProfile(Long id, ProfileUpdateReqDto dto, String currentSessionId) {
         User user = findById(id);
 
         if (userRepository.existsByEmailAndIdNot(dto.getEmail(), id)) {
@@ -199,9 +197,7 @@ public class UserService {
                 throw new IllegalArgumentException("Mật khẩu xác nhận mới không khớp!");
             }
             user.setPassword(passwordEncoder.encode(dto.getNewPassword()));
-            // Lấy mốc SAU khi encode (BCrypt chậm): khoảng từ mốc tới commit càng ngắn càng tốt
-            user.setPasswordChangedAt(authenticationClock.now());
-            beforePasswordChangeCommit.accept(user.getPasswordChangedAt());
+            user.setPasswordChangedAt(Instant.now());
         }
 
         user.setFullName(dto.getFullName());
@@ -209,14 +205,16 @@ public class UserService {
         user.setPhone(dto.getPhone());
         userRepository.save(user);
         log.info("User #{} updated own profile", id);
-
         if (passwordChanged) {
+            // Bước cuối trước commit: mọi kiểm tra đã qua
+            userSessionService.revokeSessions(user.getUsername(), currentSessionId,
+                    AccountStatusService.PASSWORD_CHANGED);
             auditLogService.passwordChanged(id, user.getUsername());
         }
         if (emailChanged) {
             auditLogService.userEmailChanged(id, user.getUsername());
         }
-        return passwordChanged ? Optional.of(user.getPasswordChangedAt()) : Optional.empty();
+        return passwordChanged;
     }
 
     // -------------------------------------------------------
@@ -285,13 +283,16 @@ public class UserService {
 
         if (passwordReset) {
             user.setPassword(passwordEncoder.encode(dto.getNewPassword()));
-            // Admin đặt lại mật khẩu: MỌI session của tài khoản này (đều xác thực trước mốc) bị huỷ ở request kế tiếp —
-            // kể cả session của chính admin nếu họ đặt lại mật khẩu của mình ở đây
-            user.setPasswordChangedAt(authenticationClock.now());
+            user.setPasswordChangedAt(Instant.now());
         }
 
         userRepository.save(user);
         log.info("Admin updated user #{}: {}", id, user.getUsername());
+        if (passwordReset) {
+            // Admin đặt lại mật khẩu: MỌI session của tài khoản này bị xoá — kể cả session của chính admin nếu họ đặt lại
+            // mật khẩu của mình ở đây. Trước commit, như updateProfile
+            userSessionService.revokeSessions(user.getUsername(), null, AccountStatusService.PASSWORD_CHANGED);
+        }
 
         if (oldRole != dto.getRole()) {
             auditLogService.userRoleChanged(id, user.getUsername(), oldRole, dto.getRole());

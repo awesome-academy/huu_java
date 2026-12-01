@@ -43,7 +43,8 @@ import java.util.Properties;
  *   <li><b>Lỗi → SOAP Fault với thông điệp cố định</b> ({@link FaultResolver}): resolver mặc định của Spring-WS
  *       ({@code SimpleSoapExceptionResolver}) đưa nguyên {@code ex.getMessage()} vào fault — lộ thông điệp của
  *       DB/thư viện. Resolver ở đây đứng trước nó và xử lý MỌI exception.</li>
- *   <li><b>XML không đọc được / có DOCTYPE</b> → 400 không body ({@link SoapMessageReceiverAdapter}). App không tự tạo XML
+ *   <li><b>XML không đọc được / có DOCTYPE / body quá {@code app.soap.max-request-size}</b> → 400 không body
+ *       ({@link SoapMessageReceiverAdapter}, {@link #messageFactory}). App không tự tạo XML
  *       parser nào: SAAJ ({@link SaajSoapMessageFactory}) từ chối DTD nên không có XXE.</li>
  * </ul>
  */
@@ -96,10 +97,19 @@ public class WebServiceConfig implements WsConfigurer {
         return wsdl;
     }
 
-    /** Dùng chung cho servlet và {@link #messageReceiverHandlerAdapter}; tên bean là tên servlet tìm. */
+    /**
+     * Dùng chung cho servlet và {@link #messageReceiverHandlerAdapter}; tên bean là tên servlet tìm.
+     * <p>
+     * Giới hạn body {@code app.soap.max-request-size} (64KB): factory đọc request qua stream có giới hạn
+     * ({@code maxMessageSize}, Spring-WS ≥ 5.0.4 — mặc định 10MB), vượt thì dừng đọc ngay và lỗi đọc thành "XML hỏng" →
+     * 400 ({@link SoapMessageReceiverAdapter}). Tomcat không giới hạn body của request không phải form, và mọi tài khoản
+     * tự đăng ký đều gọi được SOAP.
+     */
     @Bean(name = MessageDispatcherServlet.DEFAULT_MESSAGE_FACTORY_BEAN_NAME)
-    public SaajSoapMessageFactory messageFactory() {
-        return new SaajSoapMessageFactory();
+    public SaajSoapMessageFactory messageFactory(SoapProperties soapProperties) {
+        SaajSoapMessageFactory factory = new SaajSoapMessageFactory();
+        factory.setMaxMessageSize(soapProperties.maxRequestSize());
+        return factory;
     }
 
     @Bean(name = MessageDispatcherServlet.DEFAULT_MESSAGE_RECEIVER_HANDLER_ADAPTER_BEAN_NAME)
