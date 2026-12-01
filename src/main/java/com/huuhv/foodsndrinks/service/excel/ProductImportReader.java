@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.openxml4j.exceptions.OpenXML4JException;
 import org.apache.poi.openxml4j.opc.OPCPackage;
 import org.apache.poi.openxml4j.opc.PackageAccess;
+import org.apache.poi.openxml4j.opc.PackagePart;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.ss.util.NumberToTextConverter;
@@ -15,13 +16,16 @@ import org.apache.poi.xssf.eventusermodel.ReadOnlySharedStringsTable;
 import org.apache.poi.xssf.eventusermodel.XSSFReader;
 import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
 import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler.SheetContentsHandler;
+import org.apache.poi.xssf.model.StylesTable;
 import org.apache.poi.xssf.usermodel.XSSFComment;
+import org.apache.poi.xssf.usermodel.XSSFRelation;
 import org.springframework.stereotype.Component;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.XMLReader;
 
 import javax.xml.parsers.ParserConfigurationException;
+import java.io.ByteArrayInputStream;
 import java.io.CharConversionException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -73,7 +77,7 @@ public class ProductImportReader {
                 XMLReader parser = XMLHelper.newXMLReader();
                 // false: không nối phần phiên âm (<rPh>, furigana do IME tiếng Nhật lưu kèm) vào giá trị ô —
                 // "寿司" phải đọc ra "寿司", không phải "寿司 スシ"
-                parser.setContentHandler(new XSSFSheetXMLHandler(reader.getStylesTable(), null,
+                parser.setContentHandler(new XSSFSheetXMLHandler(readStyles(pkg), null,
                         new ReadOnlySharedStringsTable(pkg, false), collector, new RawNumberFormatter(), false));
                 parser.parse(new InputSource(sheet));
             }
@@ -82,6 +86,36 @@ public class ProductImportReader {
             throw classify(e);
         }
         return collector.rows();
+    }
+
+    /**
+     * Thay cho {@link XSSFReader#getStylesTable()}, tách lỗi đĩa khỏi lỗi nội dung: POI báo {@code styles.xml} sai XML
+     * bằng một {@link IOException} trần (bọc {@code XmlException}, không giữ cause) — để nó tới {@link #classify} thì
+     * file hỏng bị coi là lỗi đĩa, giao lại tới DLQ. Đọc byte trước (lỗi ở đây mới là lỗi I/O → giao lại), parse sau
+     * (lỗi = lỗi của file). Không đọc theme như {@code getStylesTable()}: theme chỉ chứa màu, bộ đọc chỉ cần bảng định
+     * dạng số — {@code theme1.xml} hỏng không còn làm hỏng lần import. Kích thước đã bị chặn bởi
+     * {@code app.excel.import.max-uncompressed-size} lúc upload.
+     *
+     * @return {@code null} khi workbook không có styles ({@link XSSFSheetXMLHandler} chấp nhận)
+     */
+    static StylesTable readStyles(OPCPackage pkg) throws IOException {
+        List<PackagePart> parts = pkg.getPartsByContentType(XSSFRelation.STYLES.getContentType());
+        if (parts.isEmpty()) {
+            return null;
+        }
+        byte[] xml;
+        try (InputStream in = parts.getFirst().getInputStream()) {
+            xml = in.readAllBytes();
+        }
+        try {
+            // Constructor nhận InputStream không tạo sẵn style mặc định (new StylesTable() + readFrom sẽ cộng dồn lên
+            // chúng, lệch chỉ số định dạng số)
+            return new StylesTable(new ByteArrayInputStream(xml));
+        } catch (IOException e) {
+            log.warn("Rejected import file with unreadable styles part: {}", e.getClass().getName());
+            log.debug("Unreadable styles part", e);
+            throw new ExcelFileException(UNREADABLE, e);
+        }
     }
 
     /**
