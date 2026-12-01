@@ -18,8 +18,9 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * Chain web: huỷ session của tài khoản đã bị admin khoá, bị xoá/đổi username hoặc bị đổi role kể từ lúc đăng nhập —
- * có hiệu lực ngay ở request tiếp theo thay vì chờ session hết hạn (30 phút không hoạt động).
+ * Chain web: huỷ session của tài khoản đã bị admin khoá, bị xoá/đổi username hoặc bị đổi role kể từ lúc session đăng
+ * nhập — có hiệu lực ngay ở request tiếp theo thay vì chờ session hết hạn (30 phút không hoạt động). Đổi mật khẩu không
+ * qua đây: session bị xoá thẳng khỏi kho lúc đổi ({@code service.security.UserSessionService}).
  * <p>
  * Kiểm tra DB ở mỗi request đã đăng nhập (giống {@code JwtAuthenticationFilter} của chain API) thay vì huỷ session lúc
  * khoá qua {@code SessionRegistry}: registry nằm trong bộ nhớ từng instance và không biết session tạo bởi remember-me.

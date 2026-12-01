@@ -7,6 +7,7 @@ import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -58,6 +59,14 @@ public class User {
     @Column(name = "is_active", nullable = false)
     @Builder.Default
     private Boolean isActive = true;
+
+    /**
+     * Lần đổi mật khẩu gần nhất (tự đổi hoặc admin đặt lại); {@code null} = chưa đổi lần nào. Session HTTP không dựa vào
+     * cột này (đổi mật khẩu xoá thẳng session trong kho — {@code UserSessionService}); dành cho việc từ chối JWT cấp trước
+     * lần đổi (so với claim {@code iat}, chưa làm — CLAUDE.md, "Lỗ hổng đã biết").
+     */
+    @Column(name = "password_changed_at")
+    private Instant passwordChangedAt;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

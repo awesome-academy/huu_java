@@ -4,6 +4,7 @@ import com.huuhv.foodsndrinks.config.properties.AttemptLimitProperties;
 import com.huuhv.foodsndrinks.config.properties.CorsProperties;
 import com.huuhv.foodsndrinks.config.properties.LoginAttemptProperties;
 import com.huuhv.foodsndrinks.config.properties.RegistrationRateLimitProperties;
+import com.huuhv.foodsndrinks.config.properties.SoapProperties;
 import com.huuhv.foodsndrinks.controller.CsrfTokenController;
 import com.huuhv.foodsndrinks.enums.Role;
 import com.huuhv.foodsndrinks.exception.LoginThrottledException;
@@ -15,6 +16,7 @@ import com.huuhv.foodsndrinks.security.CustomOidcUserService;
 import com.huuhv.foodsndrinks.security.CustomUserDetailsService;
 import com.huuhv.foodsndrinks.security.JwtAuthenticationFilter;
 import com.huuhv.foodsndrinks.security.LoginAttemptAwareAuthenticationProvider;
+import com.huuhv.foodsndrinks.security.SoapBasicAuthenticationProvider;
 import com.huuhv.foodsndrinks.security.OAuth2LoginFailureHandler;
 import com.huuhv.foodsndrinks.security.RegistrationRateLimitFilter;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
@@ -38,6 +40,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationEventPublisher;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.DefaultAuthenticationEventPublisher;
+import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.event.AuthenticationFailureLockedEvent;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.Customizer;
@@ -46,6 +49,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
+import org.springframework.security.config.annotation.web.configurers.RequestCacheConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
@@ -57,10 +61,10 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequest
 import org.springframework.security.web.DefaultRedirectStrategy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.security.web.authentication.AuthenticationFailureHandler;
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
-import org.springframework.security.web.authentication.ExceptionMappingAuthenticationFailureHandler;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy;
@@ -78,12 +82,15 @@ import java.util.Map;
 @EnableWebSecurity
 @EnableMethodSecurity   // enable @PreAuthorize / @Secured on individual methods
 @EnableConfigurationProperties({LoginAttemptProperties.class, RegistrationRateLimitProperties.class,
-        AttemptLimitProperties.class, CorsProperties.class})
+        AttemptLimitProperties.class, CorsProperties.class, SoapProperties.class})
 @RequiredArgsConstructor
 public class SecurityConfig {
 
     /** App không dùng camera, micro, vị trí — tắt cho cả trang và mọi iframe. */
     static final String PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
+
+    /** Realm trong header {@code WWW-Authenticate} của chain SOAP. */
+    static final String SOAP_REALM = "foodsndrinks-soap";
 
     /**
      * Content-Security-Policy của chain web (storefront + admin + trang lỗi). Script chỉ từ file của chính app
@@ -166,7 +173,7 @@ public class SecurityConfig {
     }
 
     /**
-     * Header bảo mật dùng chung cho cả 3 chain. Giữ nguyên các header mặc định của Spring Security:
+     * Header bảo mật dùng chung cho mọi chain. Giữ nguyên các header mặc định của Spring Security:
      * {@code X-Content-Type-Options: nosniff}, {@code X-Frame-Options: DENY}, {@code Cache-Control: no-cache...} và HSTS
      * ({@code max-age=31536000; includeSubDomains}) — HSTS chỉ được gửi trên request HTTPS, tức prod sau load balancer
      * (forward-headers-strategy=native nhận X-Forwarded-Proto từ TRUSTED_PROXIES).
@@ -177,12 +184,19 @@ public class SecurityConfig {
                 .permissionsPolicyHeader(permissions -> permissions.policy(PERMISSIONS_POLICY));
     }
 
-    /** Form login: bị chặn do sai quá nhiều lần → /login?locked=true, lỗi khác → thông báo chung /login?error=true. */
-    private static AuthenticationFailureHandler formLoginFailureHandler() {
-        ExceptionMappingAuthenticationFailureHandler handler = new ExceptionMappingAuthenticationFailureHandler();
-        handler.setDefaultFailureUrl("/login?error=true");
-        handler.setExceptionMappings(Map.of(LoginThrottledException.class.getName(), "/login?locked=true"));
-        return handler;
+    /**
+     * Form login: bị chặn do sai quá nhiều lần → /login?locked=true, lỗi khác → thông báo chung /login?error=true.
+     * <p>
+     * Chỉ redirect — KHÔNG dùng {@code SimpleUrlAuthenticationFailureHandler}/{@code ExceptionMappingAuthenticationFailureHandler}
+     * có {@code defaultFailureUrl}: chúng cất exception vào session ({@code SPRING_SECURITY_LAST_EXCEPTION}), mà exception
+     * do {@code ProviderManager} ném giữ request đăng nhập kèm MẬT KHẨU ĐÃ GÕ dạng rõ
+     * ({@code AuthenticationException#getAuthenticationRequest}); session được Spring Session JDBC serialize vào DB và
+     * attribute đó còn nguyên sau khi đăng nhập đúng. Trang /login chỉ đọc query param ({@code LoginFailureSessionTest}).
+     */
+    static AuthenticationFailureHandler formLoginFailureHandler() {
+        DefaultRedirectStrategy redirectStrategy = new DefaultRedirectStrategy();
+        return (request, response, exception) -> redirectStrategy.sendRedirect(request, response,
+                exception instanceof LoginThrottledException ? "/login?locked=true" : "/login?error=true");
     }
 
     /** jwtAuthFilter is a @Component, so Boot would also auto-register it as a servlet filter for EVERY
@@ -248,6 +262,58 @@ public class SecurityConfig {
         return http.build();
     }
 
+    // -------------------------------------------------------
+    // Chain 3: SOAP (Spring-WS) — stateless, HTTP Basic
+    // -------------------------------------------------------
+    /**
+     * {@code /ws/**} ({@code MessageDispatcherServlet}): client là hệ thống đối tác, không phải trình duyệt — không
+     * session/cookie nên CSRF tắt CHỈ ở chain này; xác thực bằng HTTP Basic với tài khoản của app qua
+     * {@link SoapBasicAuthenticationProvider} (AuthenticationManager riêng của chain): bọc
+     * {@code LoginAttemptAwareAuthenticationProvider} như form/API (giới hạn đăng nhập sai) nhưng gộp request song song
+     * cùng thông tin đăng nhập, nhớ lần xác thực đúng ngắn hạn và không xoá bộ đếm khi đúng; tài khoản bị khoá bị từ chối
+     * ở MỌI request (stateless). Event đăng nhập vẫn qua {@code authenticationEventPublisher} (audit
+     * {@code auth.method=SOAP}). Mọi operation cần {@code USER}/{@code ADMIN}; riêng file WSDL (GET) là
+     * public — hợp đồng vốn nằm trong repo. Chưa/sai tài khoản → 401 + {@code WWW-Authenticate}, không body.
+     * <p>
+     * Phân quyền theo từng operation không làm được ở đây: Spring-WS định tuyến theo PAYLOAD, mọi operation chung một URL —
+     * endpoint/service tự kiểm tra (vd. {@code OrderService.getPlacedOrderStatus}). Đừng mở {@code permitAll} cho một
+     * đường dẫn con của {@code /ws}: mọi operation đều gọi được qua đường dẫn đó.
+     */
+    @Bean
+    @Order(3)
+    public SecurityFilterChain soapSecurityFilterChain(HttpSecurity http,
+                                                       CustomUserDetailsService userDetailsService,
+                                                       PasswordEncoder passwordEncoder,
+                                                       LoginAttemptService loginAttemptService,
+                                                       AuthenticationEventPublisher authenticationEventPublisher)
+            throws Exception {
+        ProviderManager soapAuthenticationManager = new ProviderManager(new SoapBasicAuthenticationProvider(
+                new LoginAttemptAwareAuthenticationProvider(userDetailsService, passwordEncoder, loginAttemptService,
+                        false),
+                userDetailsService));
+        soapAuthenticationManager.setAuthenticationEventPublisher(authenticationEventPublisher);
+        AuthenticationEntryPoint unauthorized = (request, response, exception) -> {
+            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Basic realm=\"" + SOAP_REALM + "\"");
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+        };
+        http
+                .securityMatcher(SoapProperties.PATH, SoapProperties.PATH + "/**")
+                .authenticationManager(soapAuthenticationManager)
+                .headers(SecurityConfig::securityHeaders)
+                .csrf(AbstractHttpConfigurer::disable)   // stateless, không cookie → không có gì để CSRF
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .requestCache(RequestCacheConfigurer::disable)
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, SoapProperties.PATH + "/*.wsdl").permitAll()
+                        .anyRequest().hasAnyRole("USER", "ADMIN")
+                )
+                .httpBasic(basic -> basic.realmName(SOAP_REALM).authenticationEntryPoint(unauthorized))
+                // Body quá lớn: giới hạn ở SaajSoapMessageFactory (WebServiceConfig#messageFactory)
+                .exceptionHandling(ex -> ex.authenticationEntryPoint(unauthorized));
+
+        return http.build();
+    }
+
     @Bean
     public AuthenticationSuccessHandler customAuthenticationSuccessHandler() {
         return (HttpServletRequest request, HttpServletResponse response, Authentication authentication) -> {
@@ -285,7 +351,7 @@ public class SecurityConfig {
     }
 
     // -------------------------------------------------------
-    // Chain 3: Web / Thymeleaf MVC — session + form login
+    // Chain 4: Web / Thymeleaf MVC — session + form login
     // -------------------------------------------------------
     /** Forces PKCE for every OAuth2 login registration — Twitter/X requires it, and it's a strict
      *  security improvement for Google/Facebook too even though they don't mandate it. */
@@ -301,21 +367,22 @@ public class SecurityConfig {
     @Bean
     public AuditingRememberMeServices rememberMeServices(CustomUserDetailsService userDetailsService,
                                                          AuditLogService auditLogService) {
-        AuditingRememberMeServices services =
-                new AuditingRememberMeServices(rememberMeKey, userDetailsService, auditLogService);
+        AuditingRememberMeServices services = new AuditingRememberMeServices(rememberMeKey, userDetailsService,
+                auditLogService);
         services.setTokenValiditySeconds(7 * 24 * 60 * 60);
         services.setParameter("remember-me");
         return services;
     }
 
     @Bean
-    @Order(3)
+    @Order(4)
     public SecurityFilterChain webSecurityFilterChain(HttpSecurity http,
                                                        OAuth2AuthorizationRequestResolver pkceAuthorizationRequestResolver,
                                                        AuditingRememberMeServices rememberMeServices,
                                                        AccountStatusService accountStatusService,
                                                        AuditLogService auditLogService,
-                                                       RegistrationRateLimitService registrationRateLimitService)
+                                                       RegistrationRateLimitService registrationRateLimitService,
+                                                       AuthenticationSuccessHandler customAuthenticationSuccessHandler)
             throws Exception {
         http
                 .headers(headers -> {
@@ -354,14 +421,14 @@ public class SecurityConfig {
                         .passwordParameter("password")
 
                         // THAY THẾ .defaultSuccessUrl bằng .successHandler vừa tạo ở trên
-                        .successHandler(customAuthenticationSuccessHandler())
+                        .successHandler(customAuthenticationSuccessHandler)
 
                         .failureHandler(formLoginFailureHandler())
                         .permitAll()
                 )
                 .oauth2Login(oauth2 -> oauth2
                         .loginPage("/login")
-                        .successHandler(customAuthenticationSuccessHandler())
+                        .successHandler(customAuthenticationSuccessHandler)
                         // Redirect về /login?error=true như failureUrl, kèm audit log (lỗi OAuth2 không sinh event)
                         .failureHandler(oAuth2LoginFailureHandler)
                         .authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(pkceAuthorizationRequestResolver))

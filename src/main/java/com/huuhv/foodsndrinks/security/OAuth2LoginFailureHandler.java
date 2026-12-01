@@ -8,7 +8,9 @@ import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
-import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
+import org.springframework.security.web.DefaultRedirectStrategy;
+import org.springframework.security.web.RedirectStrategy;
+import org.springframework.security.web.authentication.AuthenticationFailureHandler;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UrlPathHelper;
 
@@ -16,7 +18,7 @@ import java.io.IOException;
 import java.util.Set;
 
 /**
- * Failure handler của {@code oauth2Login}: ghi audit log rồi xử lý như {@code failureUrl("/login?error=true")}.
+ * Failure handler của {@code oauth2Login}: ghi audit log rồi redirect về {@value #FAILURE_URL}.
  * <p>
  * Cần handler riêng vì lỗi OAuth2 không sinh event {@code AbstractAuthenticationFailureEvent} (xem
  * {@code AuthenticationAuditListener}). Chỉ ghi provider + mã lỗi OAuth2 ({@code access_denied},
@@ -31,9 +33,15 @@ import java.util.Set;
  * username, giống đăng nhập form/API bị chặn vì tài khoản bị khoá. Email trùng tài khoản không được tự liên kết
  * ({@link OAuth2EmailConflictException}) được ghi {@value #EMAIL_CONFLICT_REASON} kèm username của tài khoản đó và đưa về
  * {@value #EMAIL_CONFLICT_URL}.
+ * <p>
+ * <b>Chỉ redirect, không lưu exception vào session</b> (khác {@code SimpleUrlAuthenticationFailureHandler}, vốn đặt
+ * attribute {@code SPRING_SECURITY_LAST_EXCEPTION}): exception do {@code ProviderManager} ném mang theo request đăng nhập
+ * ({@code AuthenticationException#getAuthenticationRequest}) — với OAuth2 là {@code ClientRegistration} kèm client secret
+ * — và session được Spring Session JDBC serialize vào bảng {@code SPRING_SESSION_ATTRIBUTES}. Trang {@code /login} chỉ
+ * đọc query param, không đọc exception.
  */
 @Component
-public class OAuth2LoginFailureHandler extends SimpleUrlAuthenticationFailureHandler {
+public class OAuth2LoginFailureHandler implements AuthenticationFailureHandler {
 
     static final String FAILURE_URL = "/login?error=true";
     static final String UNKNOWN_PROVIDER = "unknown";
@@ -59,12 +67,12 @@ public class OAuth2LoginFailureHandler extends SimpleUrlAuthenticationFailureHan
 
     private final AuditLogService auditLogService;
     private final ClientRegistrationRepository clientRegistrationRepository;
+    private final RedirectStrategy redirectStrategy = new DefaultRedirectStrategy();
 
     public OAuth2LoginFailureHandler(AuditLogService auditLogService,
                                      ClientRegistrationRepository clientRegistrationRepository) {
         this.auditLogService = auditLogService;
         this.clientRegistrationRepository = clientRegistrationRepository;
-        setDefaultFailureUrl(FAILURE_URL);
     }
 
     @Override
@@ -77,12 +85,12 @@ public class OAuth2LoginFailureHandler extends SimpleUrlAuthenticationFailureHan
         } else if (exception instanceof OAuth2EmailConflictException conflict) {
             // Email trùng tài khoản không được tự liên kết: báo người dùng đăng nhập bằng mật khẩu thay vì lỗi chung
             auditLogService.loginFailure(method, conflict.getExistingUsername(), EMAIL_CONFLICT_REASON);
-            getRedirectStrategy().sendRedirect(request, response, EMAIL_CONFLICT_URL);
+            redirectStrategy.sendRedirect(request, response, EMAIL_CONFLICT_URL);
             return;
         } else {
             auditLogService.loginFailure(method, null, reason(exception));
         }
-        super.onAuthenticationFailure(request, response, exception);
+        redirectStrategy.sendRedirect(request, response, FAILURE_URL);
     }
 
     private String registrationId(HttpServletRequest request) {

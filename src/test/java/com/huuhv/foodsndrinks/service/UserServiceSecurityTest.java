@@ -11,6 +11,7 @@ import com.huuhv.foodsndrinks.repository.UserRepository;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
 import com.huuhv.foodsndrinks.service.security.InMemoryAttemptLimitRepository;
 import com.huuhv.foodsndrinks.service.security.LoginAttemptService;
+import com.huuhv.foodsndrinks.service.security.UserSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Các nhánh bảo mật của {@link UserService}: liên kết OAuth2 theo email (#4) và đổi mật khẩu có giới hạn (#5). */
@@ -38,10 +40,12 @@ import static org.mockito.Mockito.when;
 class UserServiceSecurityTest {
 
     private static final String EMAIL = "victim@gmail.com";
+    private static final String CURRENT_SESSION = "current-session";
 
     @Mock private UserRepository userRepository;
     @Mock private PasswordEncoder passwordEncoder;
     @Mock private AuditLogService auditLogService;
+    @Mock private UserSessionService userSessionService;
 
     private UserService userService;
 
@@ -50,7 +54,8 @@ class UserServiceSecurityTest {
         LoginAttemptService loginAttemptService = new LoginAttemptService(
                 new LoginAttemptProperties(3, 20, 50, Duration.ofMinutes(15), Duration.ofMinutes(15)),
                 InMemoryAttemptLimitRepository.factory(InstantSource.system()), auditLogService);
-        userService = new UserService(userRepository, passwordEncoder, auditLogService, loginAttemptService);
+        userService = new UserService(userRepository, passwordEncoder, auditLogService, loginAttemptService,
+                userSessionService);
         lenient().when(userRepository.findByAuthProviderAndProviderId(any(), anyString())).thenReturn(Optional.empty());
     }
 
@@ -122,16 +127,18 @@ class UserServiceSecurityTest {
         when(passwordEncoder.matches(anyString(), any())).thenReturn(false);
 
         for (int i = 0; i < 2; i++) {
-            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess")));
+            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION));
         }
-        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("guess")))
+        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION))
                 .isInstanceOf(PasswordChangeThrottledException.class);
         // Đã khoá: không so mật khẩu nữa, kể cả khi đoán đúng
-        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("right")))
+        assertThatThrownBy(() -> userService.updateProfile(1L, passwordChange("right"), CURRENT_SESSION))
                 .isInstanceOf(PasswordChangeThrottledException.class);
 
         verify(passwordEncoder, never()).matches("right", "hash");
         verify(auditLogService).passwordChangeLockedOut(1L, "victim", 3, Duration.ofMinutes(15));
+        // Không đổi được mật khẩu → không session nào bị xoá
+        verifyNoInteractions(userSessionService);
     }
 
     @Test
@@ -142,15 +149,34 @@ class UserServiceSecurityTest {
         when(passwordEncoder.encode("new-password-123")).thenReturn("new-hash");
 
         for (int i = 0; i < 2; i++) {
-            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess")));
+            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION));
         }
-        userService.updateProfile(1L, passwordChange("right"));
+        boolean changed = userService.updateProfile(1L, passwordChange("right"), CURRENT_SESSION);
         for (int i = 0; i < 2; i++) {
-            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess")));
+            assertThatIllegalArgumentException().isThrownBy(() -> userService.updateProfile(1L, passwordChange("guess"), CURRENT_SESSION));
         }
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
-        verify(userRepository).save(saved.capture());
+        verify(userRepository).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getPassword()).isEqualTo("new-hash");
+        assertThat(saved.getValue().getPasswordChangedAt()).isNotNull();
+        assertThat(changed).isTrue();
+        // Mọi session khác của tài khoản bị xoá đúng một lần (issue #37); session đang đổi mật khẩu được giữ lại
+        verify(userSessionService).revokeSessionsOnPasswordChange("victim", CURRENT_SESSION);
+    }
+
+    @Test
+    void profileUpdateWithoutNewPassword_doesNotTouchPasswordChangedAt() {
+        User victim = existing("hash");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(victim));
+
+        boolean changed = userService.updateProfile(1L,
+                new ProfileUpdateReqDto("Victim Renamed", EMAIL, "0912345678", null, "", ""), CURRENT_SESSION);
+
+        // Không đổi mật khẩu → không session nào bị xoá
+        assertThat(changed).isFalse();
+        verifyNoInteractions(userSessionService);
+        assertThat(victim.getPasswordChangedAt()).isNull();
+        assertThat(victim.getPassword()).isEqualTo("hash");
     }
 }

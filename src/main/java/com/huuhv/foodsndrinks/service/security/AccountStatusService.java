@@ -22,6 +22,8 @@ import java.util.stream.Collectors;
  * <p>
  * Session giữ {@code Authentication} được tạo lúc đăng nhập; nếu không kiểm tra lại, tài khoản bị admin khoá hoặc
  * bị hạ quyền (ADMIN → USER) vẫn dùng session cũ với quyền cũ tới khi session hết hạn.
+ * <p>
+ * Đổi mật khẩu không đi qua đây: session của tài khoản bị xoá thẳng khỏi kho session lúc đổi ({@link UserSessionService}).
  */
 @Service
 @RequiredArgsConstructor
@@ -30,6 +32,8 @@ public class AccountStatusService {
     public static final String ACCOUNT_NOT_FOUND = "ACCOUNT_NOT_FOUND";
     public static final String DISABLED = "DISABLED";
     public static final String ROLE_CHANGED = "ROLE_CHANGED";
+    /** Lý do audit khi session bị xoá vì mật khẩu được đổi (tự đổi hoặc admin đặt lại) — {@link UserSessionService}. */
+    public static final String PASSWORD_CHANGED = "PASSWORD_CHANGED";
 
     /** Số username tối đa trong một câu {@code IN (...)}. */
     static final int BATCH_SIZE = 500;

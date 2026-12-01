@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.authentication.AccountStatusException;
 import org.springframework.security.authentication.AccountStatusUserDetailsChecker;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsChecker;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -59,6 +60,16 @@ public class AuditingRememberMeServices extends TokenBasedRememberMeServices {
             auditFailure(cookieTokens.length > 0 ? cookieTokens[0] : null, ex);
             throw ex;
         }
+    }
+
+    /**
+     * Cấp cookie remember-me mới cho {@code user} (nạp lại từ DB, mang hash mật khẩu mới) — dùng sau khi user tự đổi mật
+     * khẩu: cookie cũ ký bằng hash cũ nên đã vô hiệu, không cấp lại thì trình duyệt đang "ghi nhớ đăng nhập" sẽ bị đăng
+     * xuất khi session hết hạn.
+     */
+    public void reissueCookie(HttpServletRequest request, HttpServletResponse response, UserDetails user) {
+        onLoginSuccess(request, response,
+                UsernamePasswordAuthenticationToken.authenticated(user, null, user.getAuthorities()));
     }
 
     private UserDetailsChecker auditing(UserDetailsChecker delegate) {

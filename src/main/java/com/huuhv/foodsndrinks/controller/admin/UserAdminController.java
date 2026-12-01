@@ -3,7 +3,11 @@ package com.huuhv.foodsndrinks.controller.admin;
 import com.huuhv.foodsndrinks.dto.request.UserEditReqDto;
 import com.huuhv.foodsndrinks.dto.response.UserResDto;
 import com.huuhv.foodsndrinks.exception.DuplicateResourceException;
+import com.huuhv.foodsndrinks.security.PasswordChangeSessionHandler;
 import com.huuhv.foodsndrinks.service.UserService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -13,6 +17,8 @@ import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
+import java.security.Principal;
+
 @Controller
 @RequestMapping("/admin/users")
 @RequiredArgsConstructor
@@ -21,6 +27,7 @@ public class UserAdminController {
     private static final String USER_FORM_VIEW = "admin/users/user-form";
 
     private final UserService userService;
+    private final PasswordChangeSessionHandler passwordChangeSessionHandler;
 
     @GetMapping
     public String listUsers(@RequestParam(required = false) String keyword,
@@ -64,14 +71,23 @@ public class UserAdminController {
                               @Valid @ModelAttribute("userEditReqDto") UserEditReqDto dto,
                               BindingResult bindingResult,
                               Model model,
-                              RedirectAttributes ra) {
+                              RedirectAttributes ra,
+                              Principal principal,
+                              HttpServletRequest request,
+                              HttpServletResponse response) {
         if (bindingResult.hasErrors()) {
             try { model.addAttribute("userDetail", userService.getUserDetail(id)); } catch (Exception ignored) {}
             model.addAttribute("pageTitle", "Chỉnh sửa tài khoản");
             return USER_FORM_VIEW;
         }
         try {
-            userService.updateUser(id, dto);
+            // Đặt lại mật khẩu: mọi session của tài khoản đó bị xoá, trừ session đang dùng — chỉ thuộc tài khoản đó khi admin
+            // đặt lại mật khẩu của chính mình; khi đó làm như tự đổi ở trang hồ sơ (đổi session id, cấp lại remember-me)
+            HttpSession session = request.getSession(false);
+            boolean passwordReset = userService.updateUser(id, dto, session == null ? null : session.getId());
+            if (passwordReset && userService.getCurrentUser(principal.getName()).getId().equals(id)) {
+                passwordChangeSessionHandler.renewCurrentSession(request, response, principal.getName());
+            }
             ra.addFlashAttribute("successMessage", "Cập nhật tài khoản thành công!");
         } catch (IllegalArgumentException | DuplicateResourceException e) {
             try { model.addAttribute("userDetail", userService.getUserDetail(id)); } catch (Exception ignored) {}
