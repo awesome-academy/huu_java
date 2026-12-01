@@ -288,7 +288,7 @@ class SessionRevocationTest {
         reset.setPhone(randomPhone());
         reset.setNewPassword(NEW_PASSWORD);
         try (AuditLogTestSupport audit = new AuditLogTestSupport()) {
-            userService.updateUser(user.getId(), reset);
+            assertThat(userService.updateUser(user.getId(), reset, null)).isTrue();
 
             assertThat(audit.lines()).filteredOn(line -> line.contains("SESSION_REVOKED")).hasSize(2)
                     .allSatisfy(line -> assertThat(line).contains("event.reason=PASSWORD_CHANGED", "username=pwdreset"));
@@ -303,6 +303,36 @@ class SessionRevocationTest {
         Cookie fresh = sessionOf(loginResult(user.getUsername(), NEW_PASSWORD));
         mockMvc.perform(get("/profile").cookie(fresh)).andExpect(status().isOk());
         mockMvc.perform(get("/profile").cookie(fresh)).andExpect(status().isOk());
+    }
+
+    @Test
+    void adminResettingTheirOwnPassword_keepsTheSessionDoingIt_andRevokesTheirOtherSessions() throws Exception {
+        // Trước: updateUser xoá cả session của chính request đang chạy → admin bị đăng xuất ngay sau khi bấm Lưu, flash
+        // message cũng mất (Spring Session bỏ attribute của session không còn trong kho)
+        User admin = createUser("pwdselfadmin", Role.ROLE_ADMIN);
+        Cookie editing = login(admin.getUsername());
+        Cookie otherBrowser = login(admin.getUsername());
+
+        MvcResult saved = mockMvc.perform(post("/admin/users/" + admin.getId() + "/edit").cookie(editing).with(csrf())
+                        .param("fullName", admin.getFullName())
+                        .param("email", admin.getEmail())
+                        .param("phone", randomPhone())
+                        .param("role", Role.ROLE_ADMIN.name())
+                        .param("isActive", "true")
+                        .param("newPassword", NEW_PASSWORD))
+                .andExpect(redirectedUrl("/admin/users"))
+                .andReturn();
+
+        // Như tự đổi ở trang hồ sơ: vẫn đăng nhập dưới id session mới, flash message còn đó
+        Cookie afterReset = sessionOf(saved);
+        assertThat(afterReset.getValue()).isNotEqualTo(editing.getValue());
+        mockMvc.perform(get("/admin/users").cookie(afterReset))
+                .andExpect(status().isOk())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString())
+                        .contains("Cập nhật tài khoản thành công!"));
+        assertThat(isLoggedIn(editing)).isFalse();
+        assertThat(isLoggedIn(otherBrowser)).isFalse();
+        assertThat(isLoggedIn(afterReset)).isTrue();
     }
 
     @Test

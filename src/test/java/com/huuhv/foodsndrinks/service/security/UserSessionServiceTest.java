@@ -5,11 +5,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.session.FindByIndexNameSessionRepository;
 import org.springframework.session.MapSession;
 import org.springframework.session.Session;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
@@ -66,5 +69,46 @@ class UserSessionServiceTest {
         assertThatThrownBy(() -> service.revokeSessions("alice", null, AccountStatusService.PASSWORD_CHANGED))
                 .isInstanceOf(IllegalStateException.class);
         verify(auditLogService, never()).sessionRevoked(anyString(), anyString());
+    }
+
+    // -------------------------------------------------------
+    // Đổi mật khẩu: xoá trước commit + xoá lại sau commit
+    // -------------------------------------------------------
+
+    /** Chạy như trong transaction của {@code UserService}: trả về callback được đăng ký để gọi sau commit. */
+    private TransactionSynchronization revokeInsideTransaction(String keepSessionId) {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.revokeSessionsOnPasswordChange("alice", keepSessionId);
+            return TransactionSynchronizationManager.getSynchronizations().getFirst();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void passwordChange_revokesBeforeCommit_andAgainAfterCommit_forSessionsCreatedInBetween() {
+        givenSessions("current", "laptop");
+
+        TransactionSynchronization afterCommit = revokeInsideTransaction("current");
+
+        verify(sessionRepository).deleteById("laptop");
+        // Trước commit, request khác vẫn đọc mật khẩu cũ: một lần đăng nhập bằng mật khẩu cũ tạo session "tablet"
+        givenSessions("current", "tablet");
+        afterCommit.afterCommit();
+
+        verify(sessionRepository).deleteById("tablet");
+        verify(sessionRepository, never()).deleteById("current");
+        verify(auditLogService, times(2)).sessionRevoked("alice", AccountStatusService.PASSWORD_CHANGED);
+    }
+
+    @Test
+    void passwordChange_storeFailureAfterCommit_isLogged_notThrown() {
+        givenSessions("laptop");
+        TransactionSynchronization afterCommit = revokeInsideTransaction(null);
+        doThrow(new IllegalStateException("db down")).when(sessionRepository).deleteById(anyString());
+
+        // Mật khẩu đã commit: không còn gì để rollback, ném ra chỉ làm hỏng response của người vừa đổi
+        assertThatNoException().isThrownBy(afterCommit::afterCommit);
     }
 }

@@ -47,6 +47,9 @@ import javax.sql.DataSource;
  * một attribute (vd. flash message của {@code RedirectAttributes}) thì request sau lỗi trùng khoá chính
  * {@code (SESSION_PRIMARY_ID, ATTRIBUTE_NAME)} → 500. {@link MySqlJdbcIndexedSessionRepositoryCustomizer} (có sẵn trong
  * {@code spring-session-jdbc}) đổi câu đó thành {@code INSERT ... ON DUPLICATE KEY UPDATE}: request sau ghi đè giá trị.
+ * Còn khi dòng session đã bị xoá trong lúc request của nó đang chạy (đổi mật khẩu ở thiết bị khác, logout ở tab khác),
+ * câu đó vi phạm khoá ngoại — Spring Session tự bắt lỗi này (log TRACE) và bỏ attribute, không cần cấu hình thêm
+ * ({@code SessionStoreConfigTest.attributeAddedByARequestOfADeletedSession…}).
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(SessionStoreProperties.class)

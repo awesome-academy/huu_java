@@ -9,7 +9,6 @@ import com.huuhv.foodsndrinks.exception.DuplicateResourceException;
 import com.huuhv.foodsndrinks.exception.ResourceNotFoundException;
 import com.huuhv.foodsndrinks.repository.UserRepository;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
-import com.huuhv.foodsndrinks.service.security.AccountStatusService;
 import com.huuhv.foodsndrinks.service.security.UserSessionService;
 import com.huuhv.foodsndrinks.service.security.LoginAttemptService;
 import org.junit.jupiter.api.Nested;
@@ -207,9 +206,9 @@ class UserServiceTest {
             when(userRepository.findById(5L)).thenReturn(Optional.of(existing(5L, "bob", true)));
             when(userRepository.existsByEmailAndIdNot("alice@example.com", 5L)).thenReturn(true);
 
-            assertThatThrownBy(() -> userService.updateUser(5L, edit("alice@example.com", Role.ROLE_USER, true)))
-                    .isInstanceOf(DuplicateResourceException.class);
-            verify(userRepository, never()).save(any());
+            assertThatThrownBy(() -> userService.updateUser(5L, edit("alice@example.com", Role.ROLE_USER, true),
+                    "admin-session")).isInstanceOf(DuplicateResourceException.class);
+            verify(userRepository, never()).saveAndFlush(any());
             verifyNoInteractions(auditLogService);
         }
 
@@ -218,7 +217,8 @@ class UserServiceTest {
             User user = existing(5L, "bob", true);
             when(userRepository.findById(5L)).thenReturn(Optional.of(user));
 
-            userService.updateUser(5L, edit("bob@example.com", Role.ROLE_ADMIN, true));
+            assertThat(userService.updateUser(5L, edit("bob@example.com", Role.ROLE_ADMIN, true), "admin-session"))
+                    .isFalse();
 
             assertThat(user.getRole()).isEqualTo(Role.ROLE_ADMIN);
             assertThat(user.getPassword()).isEqualTo("hash");
@@ -239,12 +239,12 @@ class UserServiceTest {
             UserEditReqDto dto = edit("bob@example.com", Role.ROLE_USER, true);
             dto.setNewPassword("new-password-123");
 
-            userService.updateUser(5L, dto);
+            assertThat(userService.updateUser(5L, dto, "admin-session")).isTrue();
 
             assertThat(user.getPassword()).isEqualTo("new-hash");
             assertThat(user.getPasswordChangedAt()).isNotNull();
-            // Mọi session, không giữ lại session nào (kể cả session của admin nếu tự đặt lại mật khẩu của mình)
-            verify(userSessionService).revokeSessions("bob", null, AccountStatusService.PASSWORD_CHANGED);
+            // Mọi session của bob; session của admin đang thao tác (chỉ thuộc bob khi admin là bob) được giữ
+            verify(userSessionService).revokeSessionsOnPasswordChange("bob", "admin-session");
             verify(auditLogService).userPasswordReset(5L, "bob");
         }
     }

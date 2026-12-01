@@ -12,7 +12,6 @@ import com.huuhv.foodsndrinks.exception.OAuthEmailConflictException;
 import com.huuhv.foodsndrinks.exception.ResourceNotFoundException;
 import com.huuhv.foodsndrinks.repository.UserRepository;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
-import com.huuhv.foodsndrinks.service.security.AccountStatusService;
 import com.huuhv.foodsndrinks.service.security.LoginAttemptService;
 import com.huuhv.foodsndrinks.service.security.UserSessionService;
 import com.huuhv.foodsndrinks.utils.SlugUtils;
@@ -158,10 +157,9 @@ public class UserService {
     }
 
     /**
-     * Đổi mật khẩu thì MỌI session khác của tài khoản bị xoá khỏi kho session ({@link UserSessionService}), trước khi
-     * transaction commit: xoá lỗi → mật khẩu không đổi (không bao giờ có mật khẩu mới mà session cũ còn sống). Người gọi
-     * đổi id của session hiện tại SAU khi method trả về ({@code PasswordChangeSessionHandler}) — đổi trước thì kho chưa
-     * biết id mới và session hiện tại cũng bị xoá.
+     * Đổi mật khẩu thì MỌI session khác của tài khoản bị xoá khỏi kho session, trước commit và một lần nữa sau commit
+     * ({@link UserSessionService#revokeSessionsOnPasswordChange}). Người gọi đổi id của session hiện tại SAU khi method
+     * trả về ({@code PasswordChangeSessionHandler}) — đổi trước thì kho chưa biết id mới và session hiện tại cũng bị xoá.
      *
      * @param currentSessionId session HTTP của chính request đổi mật khẩu — được giữ lại; {@code null} nếu không có
      * @return {@code true} nếu lần cập nhật này có đổi mật khẩu
@@ -203,12 +201,11 @@ public class UserService {
         user.setFullName(dto.getFullName());
         user.setEmail(dto.getEmail());
         user.setPhone(dto.getPhone());
-        userRepository.save(user);
+        // Flush: lỗi ràng buộc DB (UNIQUE email/phone) nổ ở đây, TRƯỚC khi xoá session (kho session commit riêng)
+        userRepository.saveAndFlush(user);
         log.info("User #{} updated own profile", id);
         if (passwordChanged) {
-            // Bước cuối trước commit: mọi kiểm tra đã qua
-            userSessionService.revokeSessions(user.getUsername(), currentSessionId,
-                    AccountStatusService.PASSWORD_CHANGED);
+            userSessionService.revokeSessionsOnPasswordChange(user.getUsername(), currentSessionId);
             auditLogService.passwordChanged(id, user.getUsername());
         }
         if (emailChanged) {
@@ -258,8 +255,17 @@ public class UserService {
     // Admin: Update
     // -------------------------------------------------------
 
+    /**
+     * Admin sửa tài khoản. Đặt lại mật khẩu thì MỌI session của tài khoản đó bị xoá (trước và sau commit — như
+     * {@link #updateProfile}), trừ {@code currentSessionId}: session của admin đang thao tác chỉ thuộc tài khoản đó khi admin
+     * đặt lại mật khẩu của chính mình — được giữ như khi tự đổi ở trang hồ sơ (xoá luôn session của chính request đang
+     * chạy thì admin bị đăng xuất ngay sau khi bấm Lưu, flash message "thành công" cũng mất theo).
+     *
+     * @param currentSessionId session HTTP của request admin, {@code null} nếu không có
+     * @return {@code true} nếu lần cập nhật này đặt lại mật khẩu
+     */
     @Transactional
-    public void updateUser(Long id, UserEditReqDto dto) {
+    public boolean updateUser(Long id, UserEditReqDto dto, String currentSessionId) {
         User user = findById(id);
 
         if (userRepository.existsByEmailAndIdNot(dto.getEmail(), id)) {
@@ -286,12 +292,10 @@ public class UserService {
             user.setPasswordChangedAt(Instant.now());
         }
 
-        userRepository.save(user);
+        userRepository.saveAndFlush(user);
         log.info("Admin updated user #{}: {}", id, user.getUsername());
         if (passwordReset) {
-            // Admin đặt lại mật khẩu: MỌI session của tài khoản này bị xoá — kể cả session của chính admin nếu họ đặt lại
-            // mật khẩu của mình ở đây. Trước commit, như updateProfile
-            userSessionService.revokeSessions(user.getUsername(), null, AccountStatusService.PASSWORD_CHANGED);
+            userSessionService.revokeSessionsOnPasswordChange(user.getUsername(), currentSessionId);
         }
 
         if (oldRole != dto.getRole()) {
@@ -306,6 +310,7 @@ public class UserService {
         if (emailChanged) {
             auditLogService.userEmailChanged(id, user.getUsername());
         }
+        return passwordReset;
     }
 
     // -------------------------------------------------------

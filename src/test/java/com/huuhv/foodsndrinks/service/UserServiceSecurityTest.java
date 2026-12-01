@@ -9,7 +9,6 @@ import com.huuhv.foodsndrinks.exception.OAuthEmailConflictException;
 import com.huuhv.foodsndrinks.exception.PasswordChangeThrottledException;
 import com.huuhv.foodsndrinks.repository.UserRepository;
 import com.huuhv.foodsndrinks.service.audit.AuditLogService;
-import com.huuhv.foodsndrinks.service.security.AccountStatusService;
 import com.huuhv.foodsndrinks.service.security.InMemoryAttemptLimitRepository;
 import com.huuhv.foodsndrinks.service.security.LoginAttemptService;
 import com.huuhv.foodsndrinks.service.security.UserSessionService;
@@ -158,12 +157,12 @@ class UserServiceSecurityTest {
         }
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
-        verify(userRepository).save(saved.capture());
+        verify(userRepository).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getPassword()).isEqualTo("new-hash");
         assertThat(saved.getValue().getPasswordChangedAt()).isNotNull();
         assertThat(changed).isTrue();
         // Mọi session khác của tài khoản bị xoá đúng một lần (issue #37); session đang đổi mật khẩu được giữ lại
-        verify(userSessionService).revokeSessions("victim", CURRENT_SESSION, AccountStatusService.PASSWORD_CHANGED);
+        verify(userSessionService).revokeSessionsOnPasswordChange("victim", CURRENT_SESSION);
     }
 
     @Test

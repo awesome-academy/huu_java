@@ -138,6 +138,30 @@ class SessionStoreConfigTest {
         }
     }
 
+    @Test
+    void attributeAddedByARequestOfADeletedSession_isDropped_notAForeignKeyError() {
+        // Request đang chạy dở khi session của nó bị xoá (mật khẩu đổi ở thiết bị khác, logout ở tab khác): lúc response
+        // commit nó lưu flash message vào dòng session không còn tồn tại
+        String id = create(sessionRepository, Duration.ofMinutes(30), Instant.now(),
+                session -> session.setAttribute("marker", "live"));
+        Session inFlight = sessionRepository.findById(id);
+        sessionRepository.deleteById(id);
+
+        inFlight.setAttribute("flash", "saved too late");
+        // INSERT ... VALUES (PRIMARY_ID, ...) vi phạm SPRING_SESSION_ATTRIBUTES_FK — Spring Session tự bắt, không ném
+        save(sessionRepository, inFlight);
+
+        // Không hồi sinh session, không để lại attribute mồ côi
+        Session gone = sessionRepository.findById(id);
+        assertThat(gone).isNull();
+        assertThat(rowsOf(id)).isZero();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM SPRING_SESSION_ATTRIBUTES a
+                LEFT JOIN SPRING_SESSION s ON s.PRIMARY_ID = a.SESSION_PRIMARY_ID
+                WHERE s.PRIMARY_ID IS NULL
+                """, Integer.class)).isZero();
+    }
+
     @SuppressWarnings("unchecked")
     private static <S extends Session> void save(SessionRepository<S> repository, Session session) {
         repository.save((S) session);
