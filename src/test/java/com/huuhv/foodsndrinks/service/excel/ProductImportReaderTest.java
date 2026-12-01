@@ -3,9 +3,12 @@ package com.huuhv.foodsndrinks.service.excel;
 import com.huuhv.foodsndrinks.exception.ExcelFileException;
 import org.apache.poi.openxml4j.opc.OPCPackage;
 import org.apache.poi.openxml4j.opc.PackageAccess;
+import org.apache.poi.openxml4j.opc.PackagePart;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.eventusermodel.ReadOnlySharedStringsTable;
+import org.apache.poi.xssf.eventusermodel.XSSFReader;
+import org.apache.poi.xssf.usermodel.XSSFRelation;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +20,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.UnaryOperator;
@@ -28,6 +32,8 @@ import static com.huuhv.foodsndrinks.service.excel.ExcelTestFiles.productWorkboo
 import static com.huuhv.foodsndrinks.service.excel.ExcelTestFiles.row;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 
 /** {@link ProductImportReader}: đọc file .xlsx thật (dựng bằng POI) từ đĩa. */
 class ProductImportReaderTest {
@@ -182,6 +188,56 @@ class ProductImportReaderTest {
     }
 
     @Test
+    void corruptStylesPart_isAFileError_notASystemError() throws IOException {
+        byte[] broken = withEntry(productWorkbook(row("Trà đào", "Đồ uống", "Đồ uống", 35000, null, "Có")),
+                "xl/styles.xml", ProductImportReaderTest::truncated);
+        Path file = ExcelTestFiles.write(directory, broken);
+        // Tiền đề: POI báo styles.xml sai XML bằng một IOException trần — giống hệt lỗi đĩa nếu không tách riêng
+        assertThatExceptionOfType(IOException.class).isThrownBy(() -> stylesViaPoi(file))
+                .isExactlyInstanceOf(IOException.class);
+
+        assertThatExceptionOfType(ExcelFileException.class)
+                .isThrownBy(() -> reader.read(file))
+                .withMessage("Không đọc được file Excel. Hãy tải file mẫu, nhập dữ liệu rồi thử lại!");
+    }
+
+    @Test
+    void corruptThemePart_isIgnored_becauseOnlyNumberFormatsAreNeeded() throws IOException {
+        byte[] file;
+        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
+            workbook.getStylesSource().ensureThemesTable();
+            Sheet sheet = workbook.createSheet();
+            header(sheet);
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue("Trà đào");
+            row.createCell(3).setCellValue(35000);
+            file = ExcelTestFiles.bytes(workbook);
+        }
+        // POI đặt tên part là theme-1.xml (Excel: theme1.xml) — POI tìm theme theo content type, không theo tên
+        Path broken = ExcelTestFiles.write(directory, withEntry(file, "xl/theme/theme-1.xml",
+                ProductImportReaderTest::truncated));
+        // Tiền đề: XSSFReader.getStylesTable() đọc cả theme và hỏng theo nó
+        assertThatExceptionOfType(IOException.class).isThrownBy(() -> stylesViaPoi(broken));
+
+        assertThat(reader.read(broken)).singleElement().extracting(ProductImportRow::price).isEqualTo("35000");
+    }
+
+    @Test
+    void ioErrorWhileReadingTheStylesPart_isStillASystemError() throws Exception {
+        OPCPackage pkg = mock(OPCPackage.class);
+        PackagePart styles = mock(PackagePart.class);
+        given(pkg.getPartsByContentType(XSSFRelation.STYLES.getContentType()))
+                .willReturn(new ArrayList<>(List.of(styles)));
+        IOException diskError = new IOException("Input/output error");
+        given(styles.getInputStream()).willThrow(diskError);
+
+        // Không bị đổi thành ExcelFileException → read() đưa nó tới classify → UncheckedIOException → giao lại
+        assertThatExceptionOfType(IOException.class)
+                .isThrownBy(() -> ProductImportReader.readStyles(pkg))
+                .isSameAs(diskError);
+    }
+
+    @Test
     void ioErrorWhileReadingTheFile_isASystemError_soTheMessageIsRedelivered_notBlamedOnTheFile() {
         // File biến mất / volume mạng lỗi giữa chừng: không phải lỗi của file admin tải lên
         assertThatExceptionOfType(UncheckedIOException.class)
@@ -231,9 +287,11 @@ class ProductImportReaderTest {
     private static byte[] withEntry(byte[] xlsx, String entryName, UnaryOperator<byte[]> change) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         boolean found = false;
+        List<String> names = new ArrayList<>();
         try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(xlsx));
              ZipOutputStream zip = new ZipOutputStream(out)) {
             for (ZipEntry entry; (entry = in.getNextEntry()) != null; ) {
+                names.add(entry.getName());
                 byte[] content = in.readAllBytes();
                 if (entry.getName().equals(entryName)) {
                     content = change.apply(content);
@@ -244,8 +302,19 @@ class ProductImportReaderTest {
                 zip.closeEntry();
             }
         }
-        assertThat(found).as("entry %s", entryName).isTrue();
+        assertThat(found).as("entry %s in %s", entryName, names).isTrue();
         return out.toByteArray();
+    }
+
+    /** Cắt đôi một part XML → thẻ gốc không đóng, parser của POI báo lỗi. */
+    private static byte[] truncated(byte[] xml) {
+        return Arrays.copyOf(xml, xml.length / 2);
+    }
+
+    private static void stylesViaPoi(Path file) throws Exception {
+        try (OPCPackage pkg = OPCPackage.open(file.toFile(), PackageAccess.READ)) {
+            new XSSFReader(pkg).getStylesTable();
+        }
     }
 
     private static byte[] replace(byte[] content, String target, byte[] replacement) {
